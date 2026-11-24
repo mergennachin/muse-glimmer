@@ -66,10 +66,13 @@ def _stage(source: Path, worker_dir: Path, package: Path, *, editable: bool) -> 
         metadata["backend"] = "cuda"
         metadata["cuda_version"] = "13.2"
         metadata["cuda_architectures"] = os.environ.get("TORCH_CUDA_ARCH_LIST", "native")
-    artifacts = [worker] if cuda else [worker, worker_dir / "mlx.metallib"]
+    backends_file = worker_dir / "backends.json"
+    artifacts = [worker, backends_file] if cuda else [worker, worker_dir / "mlx.metallib", backends_file]
     for path in artifacts:
         if not path.is_file():
             raise ValueError(f"Missing native artifact: {path}")
+    # The worker serves .ptn models when built with the native ggml engine.
+    native_backend = "native" in json.loads(backends_file.read_text())["backends"]
     if not cuda:
         architecture = subprocess.check_output(["lipo", "-archs", str(worker)], text=True).strip()
         if architecture != "arm64":
@@ -121,12 +124,13 @@ def _stage(source: Path, worker_dir: Path, package: Path, *, editable: bool) -> 
     if cuda:
         linux = runpy.run_path(str(ROOT / "packaging/linux.py"))
         linux["bundle"](worker, native)
+        shutil.copy2(backends_file, native / backends_file.name)
     else:
         for path in artifacts:
             shutil.copy2(path, native / path.name)
     notices = []
     license_roots = [
-        *(acquisition["required_submodules"]() if cuda else acquisition["MLX_SUBMODULES"]),
+        *acquisition["required_submodules"](native=native_backend),
         "extension/llm/tokenizers/third-party/abseil-cpp",
         "extension/llm/tokenizers/third-party/sentencepiece",
         "extension/llm/tokenizers/third-party/re2",
@@ -144,6 +148,8 @@ def _stage(source: Path, worker_dir: Path, package: Path, *, editable: bool) -> 
                 break
     fmt = build / "executorch/backends/mlx/mlx/_deps/fmt-src"
     fetched = [stb] if cuda else [stb, fmt]
+    if native_backend:
+        fetched.append(build / "_deps/libzip-src")
     for directory in [*(source / relative for relative in license_roots), *fetched]:
         relative = (
             str(directory.relative_to(source))

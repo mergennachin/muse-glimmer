@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
 import runpy
@@ -180,6 +181,9 @@ def main(*, editable: bool = False) -> None:
                 staged = Path(temporary) / "executorch"
                 acquisition["copy_sources"](source, staged, editable=editable)
                 staged.rename(snapshot)
+        # The batching worker serves .ptn models on the native ggml engine, on
+        # Metal, when the ExecuTorch checkout provides its batching executor.
+        native = not cuda and acquisition["has_native_executor"](snapshot)
         backend_options = (
             [
                 f"-DEXECUTORCH_BUILD_PRESET_FILE={snapshot / 'tools/cmake/preset/linux.cmake'}",
@@ -200,6 +204,18 @@ def main(*, editable: bool = False) -> None:
                 f"-DCMAKE_OSX_DEPLOYMENT_TARGET={minimum}",
                 "-DCMAKE_OSX_ARCHITECTURES=arm64",
                 "-DEXECUTORCH_BUILD_CUDA=OFF",
+                # Explicit so a reused build directory follows the checkout.
+                f"-DEXECUTORCH_BUILD_NATIVE={'ON' if native else 'OFF'}",
+                *(
+                    (
+                        "-DEXECUTORCH_BUILD_NATIVE_GGML=ON",
+                        "-DGGML_METAL=ON",
+                        "-DGGML_NATIVE=OFF",
+                        "-DGGML_OPENMP=OFF",
+                    )
+                    if native
+                    else ()
+                ),
             ]
         )
         run(
@@ -255,6 +271,8 @@ def main(*, editable: bool = False) -> None:
                     break
             else:
                 raise RuntimeError("The ExecuTorch build did not provide MLX_METALLIB_PATH")
+        backends = ["cuda"] if cuda else ["mlx", *(["native"] if native else [])]
+        (worker / "backends.json").write_text(json.dumps({"backends": backends}) + "\n")
         staging = runpy.run_path(str(ROOT / "packaging/stage.py"))
         staging["stage"](source, worker, editable=editable)
 

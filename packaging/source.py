@@ -30,9 +30,20 @@ MLX_SUBMODULES = [
 
 CUDA_SUBMODULES = [path for path in MLX_SUBMODULES if path != "backends/mlx/third-party/mlx"]
 
+# macOS builds add the native ggml engine when the checkout provides its
+# batching executor.
+NATIVE_EXECUTOR_SOURCE = "backends/native/llm/batching/native_executor.cpp"
+NATIVE_SUBMODULES = ["backends/native/third-party/llama.cpp"]
 
-def required_submodules(*, all_backends: bool = False) -> list[str]:
-    return CUDA_SUBMODULES if platform.system() == "Linux" and not all_backends else MLX_SUBMODULES
+
+def has_native_executor(source: Path) -> bool:
+    return (source / NATIVE_EXECUTOR_SOURCE).is_file()
+
+
+def required_submodules(*, all_backends: bool = False, native: bool = False) -> list[str]:
+    if platform.system() == "Linux" and not all_backends:
+        return CUDA_SUBMODULES
+    return [*MLX_SUBMODULES, *(NATIVE_SUBMODULES if native else [])]
 
 
 def git(source: Path, *args: str) -> str:
@@ -91,7 +102,11 @@ def initialize_submodules(source: Path, *, all_backends: bool = False) -> None:
     )
     registered = {line.split(" ", 1)[1] for line in configured.splitlines()}
     selected = [
-        path for path in required_submodules(all_backends=all_backends) if path in registered
+        path
+        for path in required_submodules(
+            all_backends=all_backends, native=has_native_executor(source)
+        )
+        if path in registered
     ]
     if not selected:
         return

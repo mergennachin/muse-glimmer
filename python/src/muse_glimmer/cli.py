@@ -158,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
             print("Run muse-glimmer serve to start serving.")
             return 0
 
-        from .runtime import check_platform, resolve_model, serve
+        from .runtime import check_platform, is_native, resolve_model, serve
 
         values = {key: value for key, value in vars(args).items() if key in Settings.model_fields}
         settings = load_settings(values, args.config)
@@ -183,6 +183,8 @@ def main(argv: list[str] | None = None) -> int:
         if model is None:
             raise ValueError("Run muse-glimmer pull 1.0 or pass --model /path/to/model.pte.")
         model = resolve_model(model)
+        if is_native(model):
+            settings = load_settings(values, args.config, model_defaults={"dflash": False})
         print(f"Model: {model.absolute()}", file=sys.stderr, flush=True)
         print(
             f"Config: {settings.model_dump_json(exclude={'model'}, indent=2)}",

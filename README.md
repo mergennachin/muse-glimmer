@@ -132,3 +132,22 @@ muse-glimmer serve --help
 ```
 
 [default_config.toml](default_config.toml) documents the configuration settings.
+
+## Native-backend models
+
+`--model` also takes a `.ptn` exported through ExecuTorch's native backend,
+which the batching worker serves on its ggml engine, on Metal. Export one with
+the pinned ExecuTorch from the GGUF weights with an off-graph KV cache:
+
+```sh
+python -m executorch.backends.native.examples.hf_llm.export_hf_llm \
+  --model <meta-models/Muse-Glimmer-30B config directory> \
+  --gguf Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf \
+  --offgraph_cache --logits_to_keep selected --max_seq_length 512 \
+  --output muse-glimmer.ptn
+muse-glimmer serve --model muse-glimmer.ptn
+```
+
+A `.ptn` batches concurrent requests and reuses cached prompt prefixes like a
+`.pte`, but serves text only, without speculative decoding.
+
