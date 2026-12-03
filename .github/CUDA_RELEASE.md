@@ -50,8 +50,8 @@ validated on sm80.
 
 ## Reproducing the 17G text-solo export
 
-In an export environment with the pinned ExecuTorch export dependencies, run
-the following from the package checkout.
+The published checkpoints were exported with ExecuTorch `e735e903`. The commands
+below run the same 17G text-solo recipe with the package's current ExecuTorch pin.
 
 Check that `"${CUDA_HOME:-/usr/local/cuda-13.2}/bin/nvcc" --version` reports
 CUDA 13.2 before starting. The exporter reads the compiler version after
