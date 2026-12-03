@@ -16,14 +16,15 @@ import httpx
 from platformdirs import user_data_path
 
 from .config import Settings
-from .launch import _stop_server, _terminate
+from .launch import _advertise_images, _stop_server, _terminate
 from .runtime import MODEL_ID, bind_server, serve
 
 WEBUI_PORT = 8080
 STARTUP_TIMEOUT = 300
 
 
-def _environment(data: Path, origin: str, webui_origin: str) -> dict[str, str]:
+def _environment(data: Path, origin: str, webui_origin: str, model: Path) -> dict[str, str]:
+    images = _advertise_images(model)
     env = os.environ.copy()
     # Keep the separate installation and its persistent key independent of the caller.
     for key in (
@@ -55,8 +56,9 @@ def _environment(data: Path, origin: str, webui_origin: str) -> dict[str, str]:
             {
                 "capabilities": {
                     "builtin_tools": False,
-                    "vision": False,
-                    "file_upload": False,
+                    # WebUI gates the file picker separately from accepting image content.
+                    "vision": images,
+                    "file_upload": images,
                     "usage": True,
                 }
             }
@@ -71,6 +73,25 @@ def _environment(data: Path, origin: str, webui_origin: str) -> dict[str, str]:
         SCARF_NO_ANALYTICS="true",
         DO_NOT_TRACK="true",
     )
+    if images:
+        # The picker cap only covers new attachments; WebUI resends earlier images too.
+        env["RAG_FILE_MAX_COUNT"] = "1"
+        try:
+            banners = json.loads(env.get("WEBUI_BANNERS") or "[]")
+        except ValueError as error:
+            raise ValueError("WEBUI_BANNERS must be a JSON list of banner objects") from error
+        if not isinstance(banners, list) or not all(isinstance(b, dict) for b in banners):
+            raise ValueError("WEBUI_BANNERS must be a JSON list of banner objects")
+        notice_id = "glimmer-one-image"
+        banners = [b for b in banners if b.get("id") != notice_id]
+        banners.append({
+            "id": notice_id,
+            "type": "info",
+            "content": "Use one image per chat. You can keep asking about it here. Start a new chat for a different image.",
+            "dismissible": False,
+            "timestamp": 0,
+        })
+        env["WEBUI_BANNERS"] = json.dumps(banners)
     return env
 
 
@@ -146,7 +167,7 @@ def launch_open_webui(model: Path, settings: Settings) -> int:
                         webui = subprocess.Popen(
                             [binary, "serve", "--host", "127.0.0.1", "--port", str(WEBUI_PORT)],
                             cwd=data,
-                            env=_environment(data, origin, webui_origin),
+                            env=_environment(data, origin, webui_origin, model),
                             start_new_session=True,
                             stdin=subprocess.DEVNULL,
                             stdout=log,

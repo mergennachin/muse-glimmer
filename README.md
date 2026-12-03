@@ -76,6 +76,8 @@ print(g2.chat(messages)["choices"][0]["message"]["content"])
 
 Save as `foo.py` and run `muse-glimmer serve foo.py`. See `examples/generate.py` for options.
 
+On Apple silicon, the default model also accepts a JPEG or PNG: `g.generate("What’s in this photo?", image="photo.jpg")`.
+
 ## Coding agents
 
 Install [Muse](https://dev.meta.ai/products/muse-code), [Pi](https://github.com/earendil-works/pi),
@@ -101,6 +103,7 @@ muse-glimmer serve --launch open-webui
 ```
 
 Your browser opens at `http://127.0.0.1:8080`. Chats are saved locally. **Ctrl+C** stops both servers.
+With an image model, you can ask follow-up questions about one image per chat. Start a new chat for a different image.
 
 <img src="img/open-webui-demo.png" alt="Chatting with Muse Glimmer in Open WebUI" width="600">
 

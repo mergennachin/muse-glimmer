@@ -3,7 +3,7 @@ import { streamSimple } from "@oh-my-pi/pi-ai";
 export default function (omp) {
   const configuration = process.env.MUSE_GLIMMER_OMP_MODEL;
   if (!configuration) return;
-  const { baseUrl, id, contextWindow } = JSON.parse(configuration);
+  const { baseUrl, id, contextWindow, input = ["text"] } = JSON.parse(configuration);
   omp.registerProvider("muse-glimmer", {
     baseUrl,
     api: "muse-glimmer-openai",
@@ -24,7 +24,7 @@ export default function (omp) {
         efforts: ["low", "medium", "high"],
         requiresEffort: true,
       },
-      input: ["text"],
+      input,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow,
       maxTokens: 32768,

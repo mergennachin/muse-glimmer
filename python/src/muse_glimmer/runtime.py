@@ -9,6 +9,7 @@ from pathlib import Path
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ._pte import has_vision_encoder
 from .config import Settings
 from .constants import MODEL_ID
 from .resources import resource_path
@@ -85,6 +86,18 @@ def resolve_model(path: Path) -> Path:
     return path
 
 
+def supports_images(model: Path) -> bool:
+    """Match the selected program, preserving its snapshot path for sibling lookup."""
+    try:
+        if not (model.parent / "pos_embed.bin").is_file() or not model.is_file():
+            return False
+        with model.open("rb") as file:
+            return has_vision_encoder(file)
+    except (OSError, ValueError):
+        # An unavailable or unrecognized export must not enable vision or block text startup.
+        return False
+
+
 def server_options(model: Path, settings: Settings) -> list[str]:
     tokenizer = resource_path("tokenizer")
     options = [
@@ -124,9 +137,8 @@ def server_options(model: Path, settings: Settings) -> list[str]:
         if not data.is_file():
             raise ValueError(f"CUDA export data missing: {data}. Keep the .pte and .ptd together.")
         options.extend(["--data-path", str(data)])
-    pos_embed = model.with_name("pos_embed.bin")
-    if pos_embed.is_file():
-        options.extend(["--pos-embed-path", str(pos_embed)])
+    if supports_images(model):
+        options.extend(["--pos-embed-path", str(model.with_name("pos_embed.bin"))])
     if settings.dflash:
         options.extend(["--dflash", "--dflash-n-draft", str(settings.dflash_n_draft)])
     return options

@@ -9,9 +9,10 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from unittest.mock import Mock
 
 import pytest
-from muse_glimmer import launch
+from muse_glimmer import launch, webui
 from muse_glimmer.cli import main
 from muse_glimmer.config import load_settings
 
@@ -333,6 +334,7 @@ def test_launch_waits_for_server_and_preserves_exit_code(run_launch, tmp_path, h
                 "baseUrl": url,
                 "id": "muse-glimmer-30B",
                 "contextWindow": 4096,
+                "input": ["text"],
             }
             assert muse["args"] == [
                 "--extension",
@@ -350,6 +352,7 @@ def test_launch_waits_for_server_and_preserves_exit_code(run_launch, tmp_path, h
                 "baseUrl": url,
                 "id": "muse-glimmer-30B",
                 "contextWindow": 4096,
+                "input": ["text"],
             }
             assert muse["args"] == [
                 "--extension",
@@ -376,6 +379,7 @@ def test_launch_waits_for_server_and_preserves_exit_code(run_launch, tmp_path, h
             assert provider["package"] == "@opencode/ai/providers/openai-compatible"
             model = provider["models"]["muse-glimmer-30B"]
             assert model["limit"] == {"context": 4096, "output": 1024}
+            assert model["capabilities"]["input"] == model["capabilities"]["output"] == ["text"]
             assert model["capabilities"]["reasoning"]["effort"] == ["low", "medium", "high"]
             assert model["compatibility"] == {"maxTokensField": "max_tokens", "supportsPromptCacheKey": False}
         elif client == "hermes":
@@ -466,6 +470,83 @@ def test_missing_agent_fails_before_server_start(monkeypatch, client, message):
     monkeypatch.setattr(launch.shutil, "which", lambda _: None)
     with pytest.raises(ValueError, match=message):
         launch.launch_agent(Path("unused.pte"), load_settings({}), client)
+
+
+@pytest.mark.parametrize("system,sidecar,images", [
+    ("Darwin", False, False), ("Darwin", True, True), ("Linux", True, False),
+])
+@pytest.mark.parametrize("client", ["open-webui", "opencode", "pi", "omp"])
+def test_launch_image_capabilities(tmp_path, monkeypatch, system, sidecar, images, client, vision_pte):
+    model = tmp_path / "selected" / "model.pte"
+    model.parent.mkdir()
+    model.write_bytes(vision_pte)
+    # A companion in the working directory must not enable a different export.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pos_embed.bin").touch()
+    if sidecar:
+        model.with_name("pos_embed.bin").touch()
+    monkeypatch.setattr(launch.platform, "system", lambda: system)
+
+    monkeypatch.setenv("OMP_NO_WEBP", "0")
+    monkeypatch.delenv("WEBUI_BANNERS", raising=False)
+    monkeypatch.delenv("RAG_FILE_MAX_COUNT", raising=False)
+    if client == "open-webui":
+        env = webui._environment(tmp_path, "http://localhost:8000", "http://localhost:8080", model)
+        capabilities = json.loads(env["DEFAULT_MODEL_METADATA"])["capabilities"]
+        assert capabilities["vision"] is images
+        assert capabilities["file_upload"] is images
+        if images:
+            assert env["RAG_FILE_MAX_COUNT"] == "1"
+            banner, = json.loads(env["WEBUI_BANNERS"])
+            assert not banner["dismissible"]
+            assert "one image per chat" in banner["content"].lower()
+            assert "start a new chat" in banner["content"].lower()
+        else:
+            assert "WEBUI_BANNERS" not in env and "RAG_FILE_MAX_COUNT" not in env
+        return
+
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi-agent"))
+    monkeypatch.setattr(launch.shutil, "which", lambda name: name)
+    start = Mock(return_value=0)
+    monkeypatch.setattr(launch, "_launch", start)
+    launch.launch_agent(model, load_settings({}), client)
+    env = start.call_args.args[-1]
+    assert env["OMP_NO_WEBP"] == ("1" if client == "omp" and images else "0")
+    assert os.environ["OMP_NO_WEBP"] == "0"
+    if client == "opencode":
+        config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+        model_config = config["providers"]["muse-glimmer"]["models"][launch.MODEL_ID]
+        modalities = model_config["capabilities"]["input"]
+        assert model_config["capabilities"]["output"] == ["text"]
+    else:
+        modalities = json.loads(env[f"MUSE_GLIMMER_{client.upper()}_MODEL"])["input"]
+    assert modalities == (["text", "image"] if images else ["text"])
+
+
+def test_webui_preserves_caller_banners_and_deduplicates_its_notice(tmp_path, monkeypatch):
+    def environment():
+        return webui._environment(tmp_path, "http://localhost:8000", "http://localhost:8080", tmp_path / "model.pte")
+
+    first = {"id": "maintenance", "type": "warning", "content": "Maintenance tonight", "dismissible": True, "timestamp": 1}
+    last = {**first, "id": "welcome", "content": "Welcome"}
+    stale_notice = {**first, "id": "glimmer-one-image"}
+    raw = json.dumps([first, stale_notice, last, stale_notice])
+    monkeypatch.setenv("WEBUI_BANNERS", raw)
+    monkeypatch.setattr(webui, "_advertise_images", lambda _: False)
+    assert environment()["WEBUI_BANNERS"] == raw
+    monkeypatch.setattr(webui, "_advertise_images", lambda _: True)
+    before, after, notice = json.loads(environment()["WEBUI_BANNERS"])
+    assert [before, after] == [first, last]
+    assert notice["id"] == "glimmer-one-image" and "one image per chat" in notice["content"]
+    assert os.environ["WEBUI_BANNERS"] == raw
+
+
+@pytest.mark.parametrize("raw", ["broken JSON", "{}", '["not a banner"]'])
+def test_invalid_webui_banner_list_is_not_silently_replaced(tmp_path, monkeypatch, raw):
+    monkeypatch.setenv("WEBUI_BANNERS", raw)
+    monkeypatch.setattr(webui, "_advertise_images", lambda _: True)
+    with pytest.raises(ValueError, match="WEBUI_BANNERS must be a JSON list"):
+        webui._environment(tmp_path, "http://localhost:8000", "http://localhost:8080", tmp_path / "model.pte")
 
 
 def test_pi_registration_updates_a_previous_installation(tmp_path, monkeypatch):
@@ -559,8 +640,6 @@ def test_webui_occupied_port_does_not_start_model(run_launch, tmp_path):
 
 
 def test_missing_webui_has_install_instructions(monkeypatch):
-    from muse_glimmer import webui
-
     monkeypatch.setattr(webui.shutil, "which", lambda _: None)
     with pytest.raises(ValueError, match="uv tool install --python 3.12 open-webui==0.13.3"):
         webui.launch_open_webui(Path("unused.pte"), load_settings({}))
