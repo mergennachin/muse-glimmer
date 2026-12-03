@@ -12,7 +12,7 @@ import yaml
 from huggingface_hub import CacheNotFound, HfApi, hf_hub_download, scan_cache_dir, snapshot_download
 from huggingface_hub.errors import LocalEntryNotFoundError
 from platformdirs import user_data_path
-from pydantic import BaseModel, ConfigDict, TypeAdapter, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
 from .resources import resource_path
 from .terminal import print_path
@@ -24,13 +24,17 @@ except ImportError:
     HubHTTPError = httpx.HTTPError
 
 
-class ModelSource(BaseModel):
+class ModelDefaults(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    dflash: bool = False
+    context: int | None = Field(default=None, gt=1)
+
+
+class ModelSource(ModelDefaults):
     repo_id: str
     revision: str
     directory: str
-    dflash: bool = False
     files: list[str] | None = None
 
     @field_validator("directory")
@@ -53,11 +57,8 @@ class ModelSource(BaseModel):
         return value
 
 
-class PulledModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class PulledModel(ModelDefaults):
     path: Path
-    dflash: bool = False
 
 
 class BackendVariants(BaseModel):
@@ -371,7 +372,7 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
         local = _local_export(source)
         if local is not None and all(p.is_file() for p in local[1]):
             model = local[0]
-            _save_default(model, source.dflash)
+            _save_default(model, source)
             print(f"Using downloaded model: {model.name}", flush=True)
             return model
     repo_id = source.repo_id
@@ -398,11 +399,11 @@ def pull(version: str, variant: str | None = None, force: bool = False) -> Path:
             raise
         raise ValueError(f"Could not download Muse Glimmer {version}: {error.__cause__}") from error
 
-    _save_default(model, source.dflash)
+    _save_default(model, source)
     return model
 
 
-def _save_default(model: Path, dflash: bool) -> None:
+def _save_default(model: Path, source: ModelSource) -> None:
     # Keep the snapshot path: resolving its symlink would lose neighboring files.
     destination = default_model_file()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -410,9 +411,8 @@ def _save_default(model: Path, dflash: bool) -> None:
     temporary = Path(file.name)
     try:
         with file:
-            file.write(
-                PulledModel(path=model.absolute(), dflash=dflash).model_dump_json() + "\n"
-            )
+            selected = PulledModel(path=model.absolute(), dflash=source.dflash, context=source.context)
+            file.write(selected.model_dump_json(exclude_none=True) + "\n")
         temporary.replace(destination)
     finally:
         temporary.unlink(missing_ok=True)

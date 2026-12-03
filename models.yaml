@@ -2,19 +2,39 @@
 # Variant names match checkpoint folders.
 # Each backend selects its recommended variant for one platform.
 # Platform identifiers are <system>-<machine>, lowercase, from Python's platform module.
-# dflash selects the serving mode automatically after pull.
+# dflash and optional context set serving defaults after pull.
 # files lists the complete export relative to directory, enabling offline reuse.
 "1.0":
   backends:
     cuda:
       platform: linux-x86_64
-      default_variant: muse-glimmer-k-quant-17G-128K-text-solo-cuda
+      default_variant: muse-glimmer-k-quant-17G-131056-text-dflash2-cuda
       variants:
+        muse-glimmer-k-quant-17G-131056-text-dflash2-cuda:
+          repo_id: SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE
+          revision: 59b51f6dac8f13920ef8fef494210dc1da2339bc
+          directory: muse-glimmer-k-quant-17G-131056-text-dflash2-cuda
+          files: [muse-glimmer-k-quant-17G-131056-text-dflash2-cuda.pte, aoti_cuda_blob.ptd]
+          dflash: true
+          context: 131056
+        muse-glimmer-k-quant-dynamic-131056-text-dflash2-cuda:
+          repo_id: SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE
+          revision: 59b51f6dac8f13920ef8fef494210dc1da2339bc
+          directory: muse-glimmer-k-quant-dynamic-131056-text-dflash2-cuda
+          files: [muse-glimmer-k-quant-dynamic-131056-text-dflash2-cuda.pte, aoti_cuda_blob.ptd]
+          dflash: true
+          context: 131056
         muse-glimmer-k-quant-17G-128K-text-solo-cuda:
           repo_id: SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE
-          revision: ba91280191bf65c01b324066be05e8755f1754b1
+          revision: 59b51f6dac8f13920ef8fef494210dc1da2339bc
           directory: muse-glimmer-k-quant-17G-128K-text-solo-cuda
           files: [muse-glimmer-k-quant-17G-128K-text-solo-cuda.pte, aoti_cuda_blob.ptd]
+          dflash: false
+        muse-glimmer-k-quant-dynamic-128K-text-solo-cuda:
+          repo_id: SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE
+          revision: 59b51f6dac8f13920ef8fef494210dc1da2339bc
+          directory: muse-glimmer-k-quant-dynamic-128K-text-solo-cuda
+          files: [muse-glimmer-k-quant-dynamic-128K-text-solo-cuda.pte, aoti_cuda_blob.ptd]
           dflash: false
     metal:
       platform: darwin-arm64
