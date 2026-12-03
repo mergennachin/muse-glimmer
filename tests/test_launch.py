@@ -476,10 +476,10 @@ def test_missing_agent_fails_before_server_start(monkeypatch, client, message):
     ("Darwin", False, False), ("Darwin", True, True), ("Linux", True, False),
 ])
 @pytest.mark.parametrize("client", ["open-webui", "opencode", "pi", "omp"])
-def test_launch_image_capabilities(tmp_path, monkeypatch, system, sidecar, images, client):
+def test_launch_image_capabilities(tmp_path, monkeypatch, system, sidecar, images, client, vision_pte):
     model = tmp_path / "selected" / "model.pte"
     model.parent.mkdir()
-    model.touch()
+    model.write_bytes(vision_pte)
     # A companion in the working directory must not enable a different export.
     monkeypatch.chdir(tmp_path)
     (tmp_path / "pos_embed.bin").touch()
@@ -521,6 +521,32 @@ def test_launch_image_capabilities(tmp_path, monkeypatch, system, sidecar, image
     else:
         modalities = json.loads(env[f"MUSE_GLIMMER_{client.upper()}_MODEL"])["input"]
     assert modalities == (["text", "image"] if images else ["text"])
+
+
+def test_webui_preserves_caller_banners_and_deduplicates_its_notice(tmp_path, monkeypatch):
+    def environment():
+        return webui._environment(tmp_path, "http://localhost:8000", "http://localhost:8080", tmp_path / "model.pte")
+
+    first = {"id": "maintenance", "type": "warning", "content": "Maintenance tonight", "dismissible": True, "timestamp": 1}
+    last = {**first, "id": "welcome", "content": "Welcome"}
+    stale_notice = {**first, "id": "glimmer-one-image"}
+    raw = json.dumps([first, stale_notice, last, stale_notice])
+    monkeypatch.setenv("WEBUI_BANNERS", raw)
+    monkeypatch.setattr(webui, "_advertise_images", lambda _: False)
+    assert environment()["WEBUI_BANNERS"] == raw
+    monkeypatch.setattr(webui, "_advertise_images", lambda _: True)
+    before, after, notice = json.loads(environment()["WEBUI_BANNERS"])
+    assert [before, after] == [first, last]
+    assert notice["id"] == "glimmer-one-image" and "one image per chat" in notice["content"]
+    assert os.environ["WEBUI_BANNERS"] == raw
+
+
+@pytest.mark.parametrize("raw", ["broken JSON", "{}", '["not a banner"]'])
+def test_invalid_webui_banner_list_is_not_silently_replaced(tmp_path, monkeypatch, raw):
+    monkeypatch.setenv("WEBUI_BANNERS", raw)
+    monkeypatch.setattr(webui, "_advertise_images", lambda _: True)
+    with pytest.raises(ValueError, match="WEBUI_BANNERS must be a JSON list"):
+        webui._environment(tmp_path, "http://localhost:8000", "http://localhost:8080", tmp_path / "model.pte")
 
 
 def test_pi_registration_updates_a_previous_installation(tmp_path, monkeypatch):

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ._pte import has_vision_encoder
 from .config import Settings
 from .constants import MODEL_ID
 from .resources import resource_path
@@ -86,8 +87,15 @@ def resolve_model(path: Path) -> Path:
 
 
 def supports_images(model: Path) -> bool:
-    """Vision exports include the worker's position-embedding sidecar beside the PTE."""
-    return model.with_name("pos_embed.bin").is_file()
+    """Match the selected program, preserving its snapshot path for sibling lookup."""
+    try:
+        if not (model.parent / "pos_embed.bin").is_file() or not model.is_file():
+            return False
+        with model.open("rb") as file:
+            return has_vision_encoder(file)
+    except (OSError, ValueError):
+        # An unavailable or unrecognized export must not enable vision or block text startup.
+        return False
 
 
 def server_options(model: Path, settings: Settings) -> list[str]:

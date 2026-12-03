@@ -22,10 +22,12 @@ def hub(tmp_path, monkeypatch):
     snapshot = tmp_path / "cache" / "snapshots" / ("a" * 40)
     monkeypatch.setattr(download, "snapshot_download", Mock(side_effect=LocalEntryNotFoundError("not cached")))
 
+    payloads = {}
+
     def fetch(repo_id, filename, revision, force_download=False):
         path = snapshot / filename
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"downloaded")
+        path.write_bytes(payloads.get(filename, b"downloaded"))
         return str(path)
 
     api = Mock()
@@ -34,7 +36,7 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(download, "HfApi", lambda: api)
     fetch = Mock(side_effect=fetch)
     monkeypatch.setattr(download, "hf_hub_download", fetch)
-    return SimpleNamespace(state=state, snapshot=snapshot, api=api, info=info, fetch=fetch)
+    return SimpleNamespace(state=state, snapshot=snapshot, api=api, info=info, fetch=fetch, payloads=payloads)
 
 
 def files(hub, *names):
@@ -108,7 +110,7 @@ def test_pull_then_serve_uses_downloaded_model(hub, monkeypatch, capsys, variant
 
 
 @pytest.mark.parametrize("quant,explicit", [("17G", False), ("17G", True), ("dynamic", True)])
-def test_image_dflash2_metal_pull_and_offline_serve(hub, monkeypatch, capsys, quant, explicit):
+def test_image_dflash2_metal_pull_and_offline_serve(hub, monkeypatch, capsys, quant, explicit, vision_pte):
     # Intentionally use the shipped catalog, not the synthetic 'vision' catalog.
     variant = f"muse-glimmer-k-quant-{quant}-128K-text-image-dflash2-metal"
     repo = "SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE"
@@ -117,6 +119,7 @@ def test_image_dflash2_metal_pull_and_offline_serve(hub, monkeypatch, capsys, qu
     assert len(revision) == 40 and all(c in "0123456789abcdef" for c in revision)
     assert source.files == [f"{variant}.pte", "pos_embed.bin"]
     names = [f"{variant}/{name}" for name in source.files]
+    hub.payloads[names[0]] = vision_pte
     hub.info.sha = revision
     files(hub, *names, "other/export.pte", "other/pos_embed.bin", f"{variant}/provenance.json")
 

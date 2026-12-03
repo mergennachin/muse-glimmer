@@ -27,8 +27,9 @@ VARIANTS = {f"muse-glimmer-k-quant-{q}-128K-text-image-dflash2-metal" for q in (
 SYSTEM = "Reasoning strength: low. Follow the instructions in the question."
 QUESTION = "What color fills the image? Answer with exactly one word."
 PREFIX = "This entry belongs to the catalog. " * 32
-# 448 x 448 inputs in these two exports contribute 256 image positions.
-IMAGE_POSITIONS = 256
+# With this prompt and the packaged tokenizer, the 448×448 image occupies [256, 512).
+IMAGE_START = 256
+IMAGE_END = IMAGE_START + 256
 
 
 def verify_install(wheel: Path) -> dict:
@@ -183,11 +184,11 @@ def check_cache(rows: dict, entries: int) -> None:
         return
     if not all(r["cached"] == cold["prompt"] - 1 for r in (exact, reencoded)):
         raise ValueError(f"fresh sessions did not reuse the exact/re-encoded image: {rows}")
-    if not 0 < changed["cached"] <= exact["cached"] - IMAGE_POSITIONS:
+    if not 0 < changed["cached"] <= IMAGE_START:
         raise ValueError(
             f"changed pixels must reuse only the preceding text, not the image: {rows}"
         )
-    if not changed["cached"] < shared["cached"] or shared["cached"] < exact["cached"] - 24:
+    if shared["cached"] < IMAGE_END:
         raise ValueError(
             f"changing only the short final question should retain the image prefix: {rows}"
         )

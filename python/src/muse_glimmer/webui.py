@@ -76,13 +76,22 @@ def _environment(data: Path, origin: str, webui_origin: str, model: Path) -> dic
     if images:
         # The picker cap only covers new attachments; WebUI resends earlier images too.
         env["RAG_FILE_MAX_COUNT"] = "1"
-        env["WEBUI_BANNERS"] = json.dumps([{
-            "id": "glimmer-one-image",
+        try:
+            banners = json.loads(env.get("WEBUI_BANNERS") or "[]")
+        except ValueError as error:
+            raise ValueError("WEBUI_BANNERS must be a JSON list of banner objects") from error
+        if not isinstance(banners, list) or not all(isinstance(b, dict) for b in banners):
+            raise ValueError("WEBUI_BANNERS must be a JSON list of banner objects")
+        notice_id = "glimmer-one-image"
+        banners = [b for b in banners if b.get("id") != notice_id]
+        banners.append({
+            "id": notice_id,
             "type": "info",
             "content": "Use one image per chat. You can keep asking about it here. Start a new chat for a different image.",
             "dismissible": False,
             "timestamp": 0,
-        }])
+        })
+        env["WEBUI_BANNERS"] = json.dumps(banners)
     return env
 
 
