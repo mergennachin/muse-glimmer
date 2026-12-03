@@ -74,6 +74,26 @@ PTD, and `provenance.json`. For the cell-layout export with 131072 shared KV
 cells, four live sessions, eight cached prefixes, and four capture slots leave
 8191 tokens per slot after reserving one padding cell.
 
+## Local CUDA solo image export
+
+Download `mmproj-Muse-Glimmer-30B-Q4_K_M.gguf` from the same GGUF revision as the 17G target above. Add `--mmproj` to export a separate image-capable bundle:
+
+```sh
+ET_CUDA_TARGET_SMEM_BYTES=101376 ATEN_CPU_CAPABILITY=avx2 TORCHINDUCTOR_CPP_MARCH=x86-64-v3 \
+  python packaging/export_cuda.py --checkpoint models/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf \
+  --mmproj models/mmproj-Muse-Glimmer-30B-Q4_K_M.gguf
+```
+
+Keep the PTE, `aoti_cuda_blob.ptd` and `pos_embed.bin` together. With a Linux wheel installed in a clean environment on an SM80 GPU, check image answers and cross-session prefix reuse with and without caching:
+
+```sh
+python -I packaging/smoke_image_wheel.py --wheel "$WHEEL" \
+  --model dist/models/muse-glimmer-k-quant-17G-128K-text-image-solo-cuda \
+  --output /tmp/glimmer-image-results --also-cache-off
+```
+
+This uses four sessions at a 2,048-token context with DFlash disabled. No catalog entry or published checkpoint is required.
+
 ## Offline manylinux builder
 
 Run `python packaging/build_manylinux.py --prepare-only` on a connected Linux

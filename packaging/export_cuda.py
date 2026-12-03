@@ -1,4 +1,4 @@
-"""Export the 17G text-only solo model with the package's ExecuTorch revision."""
+"""Export the 17G CUDA solo model, optionally with the pinned vision projector."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_REPO = "meta-models/Muse-Glimmer-30B-GGUF"
@@ -21,7 +22,12 @@ SOURCE_REVISION = "b44f1072cf75e918a1b82a3a17b45c4389b076e7"
 SOURCE_FILE = "Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf"
 SOURCE_BYTES = 16756683904
 SOURCE_SHA256 = "4cc57c0f51040a226e5a72cc47b7613f7772950e460a665f7083de89f183f60e"
+MMPROJ_FILE = "mmproj-Muse-Glimmer-30B-Q4_K_M.gguf"
+MMPROJ_BYTES = 1400328928
+MMPROJ_SHA256 = "f48b452316f9b213758e8659444029b961a24a07f99a1abb2a9f88b06f7c00c6"
+MAX_VISION_PATCHES = 4096
 VARIANT = "muse-glimmer-k-quant-17G-128K-text-solo-cuda"
+IMAGE_VARIANT = "muse-glimmer-k-quant-17G-128K-text-image-solo-cuda"
 MODULE = "executorch.examples.models.muse_glimmer.export.export_solo"
 
 
@@ -64,11 +70,26 @@ def prepare_sdk(source: Path, env: dict[str, str]) -> None:
     )
 
 
+def pinned_input(path: Path, name: str, size: int, sha256: str) -> Path:
+    path = path.expanduser().resolve()
+    if not path.is_file() or path.stat().st_size != size or file_info(path)["sha256"] != sha256:
+        raise ValueError(f"Input does not match pinned {name}: {path}")
+    return path
+
+
+def input_args(checkpoint: str | Path, mmproj: str | Path | None) -> list[str]:
+    args = ["--gguf", str(checkpoint)]
+    if mmproj is not None:
+        args += ["--mmproj", str(mmproj), "--max-vision-patches", str(MAX_VISION_PATCHES)]
+    return args
+
+
 def export(
     checkpoint: Path,
-    output: Path,
+    output: Path | None = None,
     forward_sizes: str = "1,4",
     *,
+    mmproj: Path | None = None,
     kv_layout: str = "sequence",
     max_kv_seqs: int = 16,
     max_cells: int = 131072,
@@ -83,16 +104,19 @@ def export(
     expected = runpy.run_path(str(source / "torch_pin.py"))["TORCH_VERSION"]
     if torch.__version__.split("+")[0] != expected or torch.version.cuda != "13.2":
         raise RuntimeError(f"Export requires torch {expected}+cu132; found {torch.__version__}")
-    checkpoint = checkpoint.expanduser().resolve()
-    if (
-        checkpoint.stat().st_size != SOURCE_BYTES
-        or file_info(checkpoint)["sha256"] != SOURCE_SHA256
-    ):
-        raise ValueError(f"Checkpoint does not match the pinned 17G GGUF: {checkpoint}")
-    output = output.expanduser().resolve()
+    vision = mmproj is not None
+    variant = IMAGE_VARIANT if vision else VARIANT
+    output = (output or ROOT / "dist/models" / variant).expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
-    if any(output.glob("*.pte")) or any(output.glob("*.ptd")):
-        raise ValueError(f"Export output already contains artifacts: {output}")
+    for path in output.iterdir():
+        if path.suffix in {".pte", ".ptd"} or path.name in {"pos_embed.bin", "provenance.json"}:
+            raise ValueError(f"Export output already contains artifacts: {path}")
+
+    source_files = {SOURCE_FILE: {"bytes": SOURCE_BYTES, "sha256": SOURCE_SHA256}}
+    if mmproj is not None:
+        mmproj = pinned_input(mmproj, MMPROJ_FILE, MMPROJ_BYTES, MMPROJ_SHA256)
+        source_files[MMPROJ_FILE] = {"bytes": MMPROJ_BYTES, "sha256": MMPROJ_SHA256}
+    checkpoint = pinned_input(checkpoint, SOURCE_FILE, SOURCE_BYTES, SOURCE_SHA256)
     env = os.environ.copy()
     env["PYTHONPATH"] = str(source / "src")
     env["PYTHONUNBUFFERED"] = "1"
@@ -108,8 +132,8 @@ def export(
         "logging.getLogger('executorch.backends.cuda.cuda_backend').setLevel(logging.INFO); "
         "sys.argv = sys.argv[1:]; runpy.run_module(sys.argv[0], run_name='__main__', alter_sys=True)",
         MODULE,
-        "--gguf",
-        str(checkpoint),
+    ]
+    recipe = [
         "--backend",
         "cuda",
         "--activation-dtype",
@@ -127,24 +151,33 @@ def export(
         str(max_kv_seqs),
         "--forward-sizes",
         forward_sizes,
-        "--output-dir",
-        str(output),
     ]
+    artifacts = {"aoti_cuda_blob.ptd": "aoti_cuda_blob.ptd", "model.pte": f"{variant}.pte"}
+    if vision:
+        artifacts["pos_embed.bin"] = "pos_embed.bin"
+
     started = time.monotonic()
-    print("+ " + shlex.join(command), flush=True)
-    subprocess.run(command, cwd=source, env=env, check=True)
-    pte = output / "model.pte"
-    data = output / "aoti_cuda_blob.ptd"
-    if not pte.is_file() or not data.is_file():
-        raise RuntimeError("Export did not produce both model.pte and aoti_cuda_blob.ptd")
-    pte = pte.rename(output / f"{VARIANT}.pte")
+    # ExecuTorch opens its outputs for overwrite. Give it a fresh directory, then
+    # link the validated files into place without copying the PTD or replacing anything.
+    with TemporaryDirectory(dir=output, prefix=".export-") as staging:
+        command += [*input_args(checkpoint, mmproj), *recipe, "--output-dir", staging]
+        print("+ " + shlex.join(command), flush=True)
+        subprocess.run(command, cwd=source, env=env, check=True)
+        for name in artifacts:
+            path = Path(staging) / name
+            if not path.is_file() or path.stat().st_size == 0:
+                raise RuntimeError(f"Export did not produce a nonempty {name}")
+        for name, dest in artifacts.items():
+            (output / dest).hardlink_to(Path(staging) / name)
+
     toolkit = subprocess.check_output(
         [str(Path(env["CUDA_HOME"]) / "bin/nvcc"), "--version"], text=True
     )
     provenance = {
         "source_repository": SOURCE_REPO,
         "source_revision": SOURCE_REVISION,
-        "source_files": {SOURCE_FILE: {"bytes": SOURCE_BYTES, "sha256": SOURCE_SHA256}},
+        "source_files": source_files,
+        "variant": variant,
         "executorch_repository": metadata["repository"],
         "executorch_revision": metadata["revision"],
         "export_module": MODULE,
@@ -153,7 +186,8 @@ def export(
         "offgraph_kv_cache": True,
         "batching": True,
         "dflash": False,
-        "vision": False,
+        "vision": vision,
+        "max_vision_patches": MAX_VISION_PATCHES if vision else None,
         "max_context_len": 131072,
         "max_step_tokens": 512,
         "kv_layout": kv_layout,
@@ -167,17 +201,20 @@ def export(
         "gpu": torch.cuda.get_device_name(),
         "compute_capability": list(torch.cuda.get_device_capability()),
         "export_seconds": time.monotonic() - started,
-        "artifacts": [file_info(pte), file_info(data)],
-        "export_command": command[1:],
+        "artifacts": [file_info(output / name) for name in artifacts.values()],
+        "export_command": ["-m", MODULE, *input_args(SOURCE_FILE, MMPROJ_FILE if vision else None),
+                           *recipe, "--output-dir", "."],
     }
-    (output / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+    with (output / "provenance.json").open("x") as handle:
+        handle.write(json.dumps(provenance, indent=2) + "\n")
     print(f"Exported {output}", flush=True)
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "dist/models" / VARIANT)
+    parser.add_argument("--mmproj", type=Path, help=f"Opt in to image support with {MMPROJ_FILE}")
+    parser.add_argument("--output-dir", type=Path, help="Default: dist/models/<variant> in this checkout")
     parser.add_argument("--forward-sizes", default="1,4", help="Static batch sizes; default matches CI's smaller configuration")
     parser.add_argument("--kv-layout", choices=("sequence", "cell"), default="sequence",
                         help="Sequence layout uses private histories and sliding-window ring buffers")
@@ -185,8 +222,12 @@ if __name__ == "__main__":
                         help="Sequence slots: default fits four sessions, eight prefixes and four captures")
     parser.add_argument("--max-cells", type=int, default=131072,
                         help="Total shared token cells when --kv-layout=cell")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.max_kv_seqs < 1 or args.max_cells < 2:
         parser.error("--max-kv-seqs must be positive and --max-cells must leave a padding cell")
-    export(args.checkpoint, args.output_dir, args.forward_sizes,
+    export(args.checkpoint, args.output_dir, args.forward_sizes, mmproj=args.mmproj,
            kv_layout=args.kv_layout, max_kv_seqs=args.max_kv_seqs, max_cells=args.max_cells)
+
+
+if __name__ == "__main__":
+    main()

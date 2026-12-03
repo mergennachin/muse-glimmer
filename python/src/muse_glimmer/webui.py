@@ -16,15 +16,15 @@ import httpx
 from platformdirs import user_data_path
 
 from .config import Settings
-from .launch import _advertise_images, _stop_server, _terminate
-from .runtime import MODEL_ID, bind_server, serve
+from .launch import _stop_server, _terminate
+from .runtime import MODEL_ID, bind_server, serve, supports_images
 
 WEBUI_PORT = 8080
 STARTUP_TIMEOUT = 300
 
 
 def _environment(data: Path, origin: str, webui_origin: str, model: Path) -> dict[str, str]:
-    images = _advertise_images(model)
+    images = supports_images(model)
     env = os.environ.copy()
     # Keep the separate installation and its persistent key independent of the caller.
     for key in (
