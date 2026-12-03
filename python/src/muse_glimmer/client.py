@@ -1,8 +1,10 @@
 """Synchronous Python client for a running Muse Glimmer server."""
 
+import base64
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from .constants import MODEL_ID, TIMINGS_HEADER
@@ -26,19 +28,44 @@ class Glimmer:
         self.timeout = timeout
         self.timings = timings
 
+    @staticmethod
+    def image_part(image: str | Path | bytes) -> dict[str, Any]:
+        """Make an OpenAI image_url part from a local JPEG/PNG file or its encoded bytes."""
+        limit = 20 * 1024 * 1024  # The serving worker's compressed-image limit.
+        if isinstance(image, bytes):
+            data = image
+        else:
+            path = Path(image).expanduser()
+            if not path.is_file():
+                raise ValueError(f"Expected a local JPEG or PNG file: {path}")
+            with path.open("rb") as source:
+                data = source.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("Image exceeds the 20 MiB limit.")
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            mime = "image/png"
+        elif data.startswith(b"\xff\xd8\xff"):
+            mime = "image/jpeg"
+        else:
+            raise ValueError("Expected JPEG or PNG image data.")
+        encoded = base64.b64encode(data).decode("ascii")
+        return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
+
     def generate(
         self,
         prompt: str,
         *,
+        image: str | Path | bytes | None = None,
         system: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> str:
-        """Send an independent prompt and return the final assistant text."""
-        messages = []
+        """Send a prompt (optionally with one image) and return the final assistant text."""
+        messages: list[dict[str, Any]] = []
         if system is not None:
             messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": prompt})
+        content = prompt if image is None else [self.image_part(image), {"type": "text", "text": prompt}]
+        messages.append({"role": "user", "content": content})
         options = {}
         if temperature is not None:
             options["temperature"] = temperature

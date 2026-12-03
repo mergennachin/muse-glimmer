@@ -64,21 +64,17 @@ def catalog(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     ("variant", "dflash"),
-    [(None, True)]
-    + [
+    [
         (f"muse-glimmer-k-quant-{quant}-128K-text-{mode}-metal", mode != "solo")
         for quant in ("17G", "dynamic")
         for mode in ("dflash2", "dflash", "solo")
     ],
 )
 def test_pull_then_serve_uses_downloaded_model(hub, monkeypatch, capsys, variant, dflash):
-    folder = variant or "muse-glimmer-k-quant-17G-128K-text-dflash2-metal"
+    folder = variant
     filename = f"{folder}/{folder}.pte"
     files(hub, filename, "other/model.pte", "README.md", "tokenizer.json")
-    args = ["pull", "1.0"]
-    if variant is not None:
-        args.extend(["--variant", variant])
-    assert main(args) == 0
+    assert main(["pull", "1.0", "--variant", variant]) == 0
     output = capsys.readouterr().out
     assert f"Selected artifact: {folder}.pte" in output
     assert f"Location: {hub.snapshot / filename}" in output
@@ -109,6 +105,63 @@ def test_pull_then_serve_uses_downloaded_model(hub, monkeypatch, capsys, variant
     assert main(["serve"]) == 0
     assert serve.call_args.args[0] == model
     assert serve.call_args.args[1].dflash is dflash
+
+
+@pytest.mark.parametrize("quant,explicit", [("17G", False), ("17G", True), ("dynamic", True)])
+def test_image_dflash2_metal_pull_and_offline_serve(hub, monkeypatch, capsys, quant, explicit):
+    # Intentionally use the shipped catalog, not the synthetic 'vision' catalog.
+    variant = f"muse-glimmer-k-quant-{quant}-128K-text-image-dflash2-metal"
+    repo = "SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE"
+    source = download._model_source("1.0", variant)
+    revision = source.revision
+    assert len(revision) == 40 and all(c in "0123456789abcdef" for c in revision)
+    assert source.files == [f"{variant}.pte", "pos_embed.bin"]
+    names = [f"{variant}/{name}" for name in source.files]
+    hub.info.sha = revision
+    files(hub, *names, "other/export.pte", "other/pos_embed.bin", f"{variant}/provenance.json")
+
+    pull = ["pull", "1.0"]
+    if explicit:
+        pull.extend(["--variant", variant])
+    assert main(pull) == 0
+    hub.api.model_info.assert_called_once_with(repo, revision=revision, files_metadata=True)
+    assert hub.fetch.call_args_list == [
+        call(repo, name, revision=revision, force_download=False) for name in names
+    ]
+    model = hub.snapshot / names[0]
+    assert download.default_model() == download.PulledModel(path=model, dflash=True)
+
+    hub.state.unlink()  # Fresh offline selection, not just the previous default.
+    download.snapshot_download.side_effect = None
+    download.snapshot_download.return_value = str(hub.snapshot)
+    hub.api.model_info.side_effect = AssertionError("cached selection must be offline")
+    hub.fetch.side_effect = AssertionError("must not re-download either file")
+    assert main(pull) == 0
+    download.snapshot_download.assert_called_with(repo, revision=revision, local_files_only=True)
+    assert main(["pull", "1.0", "--list"]) == 0
+    listing = capsys.readouterr().out
+    recommended = " [recommended]" if quant == "17G" else ""
+    assert f"{variant}{recommended} [downloaded] [selected]" in listing
+    assert "muse-glimmer-k-quant-17G-128K-text-image-dflash2-metal [recommended]" in listing
+
+    # Metal's global fallback is already True. Set it False so ignoring the
+    # catalog's saved decoding mode cannot accidentally pass this check.
+    from muse_glimmer import config
+
+    defaults = config.load_defaults() | {"dflash": False}
+    monkeypatch.setattr(config, "load_defaults", lambda: defaults.copy())
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    chosen, settings = serve.call_args.args
+    assert chosen == model and settings.dflash
+    options = runtime.server_options(chosen, settings)
+    assert "--dflash" in options
+    assert options[options.index("--pos-embed-path") + 1] == str(model.with_name("pos_embed.bin"))
+
+    model.with_name("pos_embed.bin").unlink()
+    assert main(["pull", "1.0", "--list"]) == 0
+    assert f"{variant}{recommended} [incomplete]" in capsys.readouterr().out
 
 
 def test_linux_1_0_recommends_and_pulls_the_complete_cuda_export(hub, monkeypatch, capsys):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import signal
 import socket
@@ -14,9 +15,14 @@ from pathlib import Path
 import httpx
 
 from .config import Settings
-from .runtime import MODEL_ID, bind_server, serve
+from .runtime import MODEL_ID, bind_server, serve, supports_images
 
 STARTUP_TIMEOUT = 300
+
+
+def _advertise_images(model: Path) -> bool:
+    # Launch integrations advertise image input only for the MLX runtime.
+    return platform.system() == "Darwin" and supports_images(model)
 
 
 def _stop_server(server: subprocess.Popen) -> None:
@@ -89,6 +95,7 @@ def launch_agent(model: Path, settings: Settings, name: str) -> int:
 
     origin = _origin(settings)
     env = dict(os.environ)
+    input_modalities = ["text", "image"] if _advertise_images(model) else ["text"]
     if name == "muse":
         env.update(
             OPENROUTER_API_KEY="muse-glimmer", OPENROUTER_BASE_URL=f"{origin}/v1"
@@ -137,7 +144,7 @@ def launch_agent(model: Path, settings: Settings, name: str) -> int:
                                 "name": "Muse Glimmer 30B",
                                 "limit": {"context": settings.context, "output": min(32768, settings.context // 4)},
                                 "capabilities": {
-                                    "input": ["text"], "output": ["text"], "tools": True,
+                                    "input": input_modalities, "output": ["text"], "tools": True,
                                     "reasoning": {"supported": True, "effort": ["low", "medium", "high"]},
                                 },
                                 "compatibility": {"maxTokensField": "max_tokens", "supportsPromptCacheKey": False},
@@ -158,6 +165,7 @@ def launch_agent(model: Path, settings: Settings, name: str) -> int:
                 "baseUrl": f"{origin}/v1",
                 "id": MODEL_ID,
                 "contextWindow": settings.context,
+                "input": input_modalities,
             }
         )
         if name == "pi":

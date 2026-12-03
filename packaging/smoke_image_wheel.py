@@ -1,0 +1,302 @@
+"""Live Metal image regression. Run with the installed wheel's `python -I`; never pulls models."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+import re
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import sysconfig
+import time
+import zlib
+from contextlib import contextmanager, suppress
+from importlib.metadata import version
+from pathlib import Path
+from zipfile import ZipFile
+
+from muse_glimmer import Glimmer, runtime
+
+VARIANTS = {f"muse-glimmer-k-quant-{q}-128K-text-image-dflash2-metal" for q in ("17G", "dynamic")}
+SYSTEM = "Reasoning strength: low. Follow the instructions in the question."
+QUESTION = "What color fills the image? Answer with exactly one word."
+PREFIX = "This entry belongs to the catalog. " * 32
+# 448 x 448 inputs in these two exports contribute 256 image positions.
+IMAGE_POSITIONS = 256
+
+
+def verify_install(wheel: Path) -> dict:
+    """Reject editable installs and same-version wheels with a swapped server or worker."""
+    package = Path(runtime.__file__).resolve().parent
+    if not sys.flags.isolated or package.parent not in {
+        Path(sysconfig.get_path(k)).resolve() for k in ("purelib", "platlib")
+    }:
+        raise ValueError("install the wheel in a clean environment and use its python -I")
+    worker = runtime.native_dir() / "muse_glimmer_batching_worker"
+    native = "muse_glimmer/_native/muse_glimmer_batching_worker"
+    # Even a wheel of the same version may contain a different native worker.
+    # Compare installed bytes, not just metadata or a recorded install URL.
+    with ZipFile(wheel) as archive:
+        payload = {}
+        for name in archive.namelist():
+            rel = name
+            match = re.fullmatch(r"[^/]+\.data/(?:purelib|platlib)/(.+)", name)
+            if match:
+                rel = match[1]
+            if rel.startswith("muse_glimmer/") and not rel.endswith("/"):
+                if rel in payload or ".." in Path(rel).parts:
+                    raise ValueError(f"invalid or duplicate package path: {rel}")
+                payload[rel] = name
+        metadata = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
+        if (
+            len(metadata) != 1
+            or native not in payload
+            or worker.resolve() != (package.parent / native).resolve()
+        ):
+            raise ValueError("expected a Muse Glimmer wheel with its own native worker")
+        for name in [*payload, metadata[0], str(Path(metadata[0]).with_name("WHEEL"))]:
+            with archive.open(payload.get(name, name)) as original, (package.parent / name).open("rb") as installed:
+                digest = hashlib.file_digest(original, "sha256").hexdigest()
+                if digest != hashlib.file_digest(installed, "sha256").hexdigest():
+                    raise ValueError(f"installed file differs from {wheel.name}: {name}")
+                if name == native:
+                    worker_sha = digest
+    with wheel.open("rb") as f:
+        return {
+            "wheel": str(wheel),
+            "wheel_sha256": hashlib.file_digest(f, "sha256").hexdigest(),
+            "version": version("muse-glimmer"),
+            "worker": str(worker),
+            "worker_sha256": worker_sha,
+        }
+
+
+def png(rgb: tuple[int, int, int], level: int = 6) -> bytes:
+    def chunk(kind, data):
+        return (
+            struct.pack("!I", len(data)) + kind + data + struct.pack("!I", zlib.crc32(kind + data))
+        )
+
+    header = struct.pack("!2I5B", 448, 448, 8, 2, 0, 0, 0)
+    rows = (b"\0" + bytes(rgb) * 448) * 448
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows, level))
+        + chunk(b"IEND", b"")
+    )
+
+
+@contextmanager
+def dedicated_server(model: Path, entries: int, out: Path):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    command = [
+        sys.executable,
+        "-I",
+        "-m",
+        "muse_glimmer",
+        "serve",
+        "--model",
+        str(model),
+        "--dflash",
+        "--dflash-n-draft",
+        "7",
+        "--context",
+        "4096",
+        "--concurrency",
+        "4",
+        "--prefix-cache-entries",
+        str(entries),
+        "--prefix-checkpoint-prompt-end",
+        "initial",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+    ]
+    (out / "command.json").write_text(json.dumps(command, indent=2))
+    log_path = out / "server.log"
+    with log_path.open("wb") as log:
+        proc = subprocess.Popen(
+            command,
+            cwd=out,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            deadline = time.monotonic() + 180
+            # The CLI binds before starting uvicorn. Wait for *this child's* readiness,
+            # not a successful connection to a potentially unrelated listener.
+            with log_path.open("rb") as reader:
+                pending = b""
+                while proc.poll() is None and time.monotonic() < deadline:
+                    pending += reader.read()
+                    if b"Application startup complete" in pending:
+                        break
+                    pending = pending[-64:]
+                    time.sleep(0.25)
+                else:
+                    raise RuntimeError(f"server did not start (exit={proc.poll()}); see {log_path}")
+            yield port
+            if proc.poll() is not None:
+                raise RuntimeError(f"server exited during trial; see {log_path}")
+        finally:
+            # Stop only the new process group, even if the CLI died before its worker.
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                pass
+            finally:
+                with suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+
+
+def check_color(answer: str, expected: str) -> None:
+    if not re.fullmatch(r"[\s\W]*" + expected + r"[\s\W]*", answer, re.I):
+        raise ValueError(f"expected {expected!r}, got {answer!r}")
+
+
+def check_cache(rows: dict, entries: int) -> None:
+    cold, exact, reencoded, shared, changed = (
+        rows[k] for k in ("seed", "exact", "reencoded", "shared", "changed")
+    )
+    if cold["cached"] != 0 or not all(
+        r["prompt"] == cold["prompt"] for r in (exact, reencoded, changed)
+    ):
+        raise ValueError(f"expected a cold start and equal-length image replays: {rows}")
+    if not entries:
+        if any(r["cached"] != 0 for r in rows.values()):
+            raise ValueError(f"unexpected cache hit with cache off: {rows}")
+        return
+    if not all(r["cached"] == cold["prompt"] - 1 for r in (exact, reencoded)):
+        raise ValueError(f"fresh sessions did not reuse the exact/re-encoded image: {rows}")
+    if not 0 < changed["cached"] <= exact["cached"] - IMAGE_POSITIONS:
+        raise ValueError(
+            f"changed pixels must reuse only the preceding text, not the image: {rows}"
+        )
+    if not changed["cached"] < shared["cached"] or shared["cached"] < exact["cached"] - 24:
+        raise ValueError(
+            f"changing only the short final question should retain the image prefix: {rows}"
+        )
+
+
+def trial(port: int, entries: int, out: Path) -> str:
+    client = Glimmer(base_url=f"http://127.0.0.1:{port}/v1", timeout=200)
+    red = png((240, 8, 9))
+    red2 = png((240, 8, 9), 1)
+    blue = png((8, 11, 242))
+    if red2 == red:
+        raise ValueError("re-encoded fixture is not distinct")
+    rows = {}
+    for sid, image, question, color in [
+        ("seed", red, QUESTION, "red"),
+        ("exact", red, QUESTION, "red"),
+        ("reencoded", red2, QUESTION, "red"),
+        ("shared", red, "Name the predominant color in one word.", "red"),
+        ("changed", blue, QUESTION, "blue"),
+    ]:
+        reply = client.chat(
+            [
+                {"role": "system", "content": SYSTEM},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": PREFIX},
+                        client.image_part(image),
+                        {"type": "text", "text": question},
+                    ],
+                },
+            ],
+            session_id=sid,
+            temperature=0,
+            max_tokens=128,
+        )
+        choice = reply["choices"][0]
+        usage = reply["usage"]
+        row = rows[sid] = dict(
+            answer=choice["message"]["content"],
+            finish=choice["finish_reason"],
+            prompt=usage["prompt_tokens"],
+            cached=usage["prompt_tokens_details"]["cached_tokens"],
+        )
+        with (out / "sessions.jsonl").open("a") as f:
+            print(json.dumps({"session": sid, **row}), file=f)
+        if row["finish"] != "stop" or not 0 <= row["cached"] < row["prompt"]:
+            raise ValueError(f"incomplete response or invalid cached token count: {row}")
+        check_color(row["answer"], color)
+        # Exact hits after DELETE cannot be continuations of the original named session.
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        try:
+            conn.request("DELETE", f"/v1/sessions/{sid}")
+            response = conn.getresponse()
+            if response.status != 200:
+                raise RuntimeError(f"delete {sid}: {response.status} {response.read(300)!r}")
+        finally:
+            conn.close()
+    check_cache(rows, entries)
+    # Also cover the public image= convenience interface without warming the seed.
+    answer = client.generate(QUESTION, image=blue, system=SYSTEM, temperature=0, max_tokens=128)
+    check_color(answer, "blue")
+    return answer
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--wheel", required=True, type=Path, help="exact wheel installed in this environment"
+    )
+    parser.add_argument(
+        "--model", required=True, type=Path, help="local image DFlash2 PTE or its export directory"
+    )
+    parser.add_argument(
+        "--output", required=True, type=Path, help="new directory for logs and results"
+    )
+    parser.add_argument(
+        "--also-cache-off",
+        action="store_true",
+        help="repeat workload on a second fresh worker with 0 entries",
+    )
+    args = parser.parse_args()
+    if sys.platform != "darwin":
+        parser.error("these exports require Apple silicon/Metal")
+    # Do not resolve the PTE symlink: it may be in an HF snapshot beside pos_embed.bin.
+    model = runtime.resolve_model(args.model.expanduser().absolute())
+    if model.stem not in VARIANTS or not runtime.supports_images(model):
+        parser.error("expected a named Metal image DFlash2 export with its pos_embed.bin")
+    provenance = verify_install(args.wheel.resolve())
+    output = args.output.absolute()
+    output.mkdir(parents=True, exist_ok=False)
+    (output / "install.json").write_text(json.dumps({**provenance, "model": str(model)}, indent=2))
+    for entries in [8, 0] if args.also_cache_off else [8]:
+        out = output / f"cache-{entries}"
+        out.mkdir()
+        with dedicated_server(model, entries, out) as port:
+            answer = trial(port, entries, out)
+        (out / "pass.json").write_text(
+            json.dumps(
+                {"passed": True, "cache_entries": entries, "image_smoke_answer": answer}, indent=2
+            )
+        )
+        print(f"PASS: {model.stem}, {entries} cache entries; logs: {out}", flush=True)
+
+
+if __name__ == "__main__":
+
+    def interrupt(_sig, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
+    main()

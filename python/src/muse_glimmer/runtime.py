@@ -85,6 +85,11 @@ def resolve_model(path: Path) -> Path:
     return path
 
 
+def supports_images(model: Path) -> bool:
+    """Vision exports include the worker's position-embedding sidecar beside the PTE."""
+    return model.with_name("pos_embed.bin").is_file()
+
+
 def server_options(model: Path, settings: Settings) -> list[str]:
     tokenizer = resource_path("tokenizer")
     options = [
@@ -124,9 +129,8 @@ def server_options(model: Path, settings: Settings) -> list[str]:
         if not data.is_file():
             raise ValueError(f"CUDA export data missing: {data}. Keep the .pte and .ptd together.")
         options.extend(["--data-path", str(data)])
-    pos_embed = model.with_name("pos_embed.bin")
-    if pos_embed.is_file():
-        options.extend(["--pos-embed-path", str(pos_embed)])
+    if supports_images(model):
+        options.extend(["--pos-embed-path", str(model.with_name("pos_embed.bin"))])
     if settings.dflash:
         options.extend(["--dflash", "--dflash-n-draft", str(settings.dflash_n_draft)])
     return options

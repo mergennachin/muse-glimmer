@@ -76,6 +76,29 @@ print(g2.chat(messages)["choices"][0]["message"]["content"])
 
 Save as `foo.py` and run `muse-glimmer serve foo.py`. See `examples/generate.py` for options.
 
+## Image input (Apple silicon)
+
+On Apple silicon, `muse-glimmer pull 1.0` selects **`muse-glimmer-k-quant-17G-128K-text-image-dflash2-metal`** by default. The download is about 21.2 GB and includes the PTE and its required `pos_embed.bin`. `muse-glimmer serve` then accepts text or a single image and uses DFlash2 automatically. Restart an already-running server to switch models.
+
+Use `--variant muse-glimmer-k-quant-dynamic-128K-text-image-dflash2-metal` for the larger Dynamic image model, or `--variant muse-glimmer-k-quant-17G-128K-text-dflash2-metal` for the previous text-only default. `muse-glimmer pull 1.0 --list` shows which variant your installed package recommends. On Linux/CUDA, the default is unchanged.
+
+To serve a local vision-enabled **off-graph** DFlash2 export, keep `<variant>.pte` and `pos_embed.bin` in the same directory. Legacy in-graph image PTEs are incompatible with the batching worker:
+
+```sh
+muse-glimmer serve --model /path/to/vision-dflash2-export --dflash
+```
+
+For a locally built **solo** image export, use `--no-dflash` instead. See the [ExecuTorch batching export instructions](https://github.com/pytorch/executorch/blob/799098d28233ec11cba62c57a3484d48185f741f/examples/models/muse-glimmer/BATCHING_SERVING.md#export) for `--mmproj` and `--use-offgraph-kv-cache`. With the server running:
+
+```python
+from muse_glimmer import Glimmer
+
+g = Glimmer()
+print(g.generate("What color is the bus?", image="street.jpg"))
+```
+
+`image=` accepts a local JPEG or PNG path or the encoded file bytes. For `chat`, put `g.image_part("street.jpg")` in the user message’s `content` list before `{"type": "text", "text": "What color is the bus?"}`. The server accepts one inline image per submitted history, up to 20 MiB; resubmit it with the history on later turns. With prefix caching enabled, keeping the image and preceding text unchanged allows a new question to reuse that prefix. The model catalog's default CUDA export is also text-only.
+
 ## Coding agents
 
 Install [Muse](https://dev.meta.ai/products/muse-code), [Pi](https://github.com/earendil-works/pi),
@@ -117,6 +140,14 @@ curl --fail-with-body http://127.0.0.1:8000/v1/chat/completions \
     "max_tokens": 512,
     "temperature": 0.7
   }'
+```
+
+To regression-test a local image export from the source checkout, use a clean environment with the exact wheel installed. This starts a private server and its bundled worker, sends generated red/blue PNGs, and checks cross-session cache hits after each named session is deleted. It does not download weights. Add `--also-cache-off` to repeat on a fresh worker with caching disabled.
+
+```sh
+python -I packaging/smoke_image_wheel.py --wheel "$WHEEL" \
+  --model "/path/to/muse-glimmer-k-quant-17G-128K-text-image-dflash2-metal" \
+  --output /path/to/new-test-results
 ```
 
 ## Options

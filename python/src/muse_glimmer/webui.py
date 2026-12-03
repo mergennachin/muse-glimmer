@@ -16,14 +16,15 @@ import httpx
 from platformdirs import user_data_path
 
 from .config import Settings
-from .launch import _stop_server, _terminate
+from .launch import _advertise_images, _stop_server, _terminate
 from .runtime import MODEL_ID, bind_server, serve
 
 WEBUI_PORT = 8080
 STARTUP_TIMEOUT = 300
 
 
-def _environment(data: Path, origin: str, webui_origin: str) -> dict[str, str]:
+def _environment(data: Path, origin: str, webui_origin: str, model: Path) -> dict[str, str]:
+    images = _advertise_images(model)
     env = os.environ.copy()
     # Keep the separate installation and its persistent key independent of the caller.
     for key in (
@@ -55,8 +56,9 @@ def _environment(data: Path, origin: str, webui_origin: str) -> dict[str, str]:
             {
                 "capabilities": {
                     "builtin_tools": False,
-                    "vision": False,
-                    "file_upload": False,
+                    # WebUI gates the file picker separately from accepting image content.
+                    "vision": images,
+                    "file_upload": images,
                     "usage": True,
                 }
             }
@@ -146,7 +148,7 @@ def launch_open_webui(model: Path, settings: Settings) -> int:
                         webui = subprocess.Popen(
                             [binary, "serve", "--host", "127.0.0.1", "--port", str(WEBUI_PORT)],
                             cwd=data,
-                            env=_environment(data, origin, webui_origin),
+                            env=_environment(data, origin, webui_origin, model),
                             start_new_session=True,
                             stdin=subprocess.DEVNULL,
                             stdout=log,

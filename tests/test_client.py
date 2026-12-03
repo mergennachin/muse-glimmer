@@ -34,6 +34,41 @@ def test_generate_sends_independent_prompts(monkeypatch):
     }
 
 
+@pytest.mark.parametrize("magic,mime", [(b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg")])
+def test_generate_sends_image_before_question(tmp_path, monkeypatch, magic, mime):
+    import base64
+
+    image = magic + b"fixture"
+    path = tmp_path / "no-extension"
+    path.write_bytes(image)
+    part = {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(image).decode()}"}}
+    assert Glimmer.image_part(image) == Glimmer.image_part(str(path)) == part
+    client = Glimmer()
+
+    def chat(messages, **options):
+        assert messages == [
+            {"role": "system", "content": "Describe the photo."},
+            {"role": "user", "content": [part, {"type": "text", "text": "What color?"}]},
+        ]
+        assert options == {"temperature": 0, "max_tokens": 64}
+        return {"choices": [{"message": {"content": "Blue"}}]}
+
+    monkeypatch.setattr(client, "chat", chat)
+    assert client.generate("What color?", image=path, system="Describe the photo.", temperature=0, max_tokens=64) == "Blue"
+
+
+def test_image_part_rejects_invalid_inputs(tmp_path):
+    with pytest.raises(ValueError, match="local JPEG or PNG"):
+        Glimmer.image_part(tmp_path / "missing.png")
+    with pytest.raises(ValueError, match="JPEG or PNG image data"):
+        Glimmer.image_part(b"GIF89a")
+    large = tmp_path / "large.jpg"
+    with large.open("wb") as source:
+        source.truncate(20 * 1024 * 1024 + 1)
+    with pytest.raises(ValueError, match="20 MiB"):
+        Glimmer.image_part(large)
+
+
 def test_generate_returns_empty_string_for_reasoning_only_reply(monkeypatch):
     message = {"role": "assistant", "reasoning_content": "Let me think..."}
     reply = {"choices": [{"message": message, "finish_reason": "length"}]}

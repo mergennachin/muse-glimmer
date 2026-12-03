@@ -18,8 +18,20 @@
           dflash: false
     metal:
       platform: darwin-arm64
-      default_variant: muse-glimmer-k-quant-17G-128K-text-dflash2-metal
+      default_variant: muse-glimmer-k-quant-17G-128K-text-image-dflash2-metal
       variants:
+        muse-glimmer-k-quant-17G-128K-text-image-dflash2-metal:
+          repo_id: SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE
+          revision: "37f0a49f5ad5b45b666af766d5f58b03a1df9c63"
+          directory: muse-glimmer-k-quant-17G-128K-text-image-dflash2-metal
+          files: [muse-glimmer-k-quant-17G-128K-text-image-dflash2-metal.pte, pos_embed.bin]
+          dflash: true
+        muse-glimmer-k-quant-dynamic-128K-text-image-dflash2-metal:
+          repo_id: SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE
+          revision: "37f0a49f5ad5b45b666af766d5f58b03a1df9c63"
+          directory: muse-glimmer-k-quant-dynamic-128K-text-image-dflash2-metal
+          files: [muse-glimmer-k-quant-dynamic-128K-text-image-dflash2-metal.pte, pos_embed.bin]
+          dflash: true
         muse-glimmer-k-quant-17G-128K-text-dflash2-metal:
           repo_id: SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE
           revision: a909ed87b85de972442b62a46e3d88631c00449d
