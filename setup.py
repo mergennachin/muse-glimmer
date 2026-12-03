@@ -95,6 +95,10 @@ class PlatformWheel(bdist_wheel):
     def finalize_options(self):
         super().finalize_options()
         self.root_is_pure = False
+        provenance = Path(__file__).parent / "python/src/muse_glimmer/_vendor/provenance.json"
+        if platform.system() == "Darwin" and provenance.is_file():
+            if json.loads(provenance.read_text()).get("native_patch"):
+                self.build_number = "1metaljit"
 
     def get_tag(self):
         if platform.system() == "Linux" and platform.machine() == "x86_64":

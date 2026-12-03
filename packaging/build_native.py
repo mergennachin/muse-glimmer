@@ -150,8 +150,12 @@ def main(*, editable: bool = False) -> None:
                 raise RuntimeError(f"Missing GNU runtime library: {runtime / name}")
         linux["check_cxx_runtime"](runtime / "libstdc++.so.6")
         os.environ["MUSE_GLIMMER_CXX_RUNTIME_DIR"] = str(runtime)
+    jit = runpy.run_path(str(ROOT / "packaging/metal_jit.py"))
+    metal_jit = jit["selected"](target, revision)
     local_changes = acquisition["local_source_hash"](source) if editable else ""
     source_id = f"{revision}-{local_changes}" if local_changes else revision
+    if metal_jit:
+        source_id += f"-metaljit-{jit['PATCH_SHA256']}"
     key = hashlib.sha256(
         f"clean-worker:{target}:{source}:{source_id}:{minimum}:{sys.version_info[:2]}:{torch.__version__ if cuda else 'mlx'}:{os.environ.get('TORCH_CUDA_ARCH_LIST', '')}{cuda_cache_key}".encode()
     ).hexdigest()[:16]
@@ -179,6 +183,8 @@ def main(*, editable: bool = False) -> None:
             with tempfile.TemporaryDirectory(dir=snapshot.parent) as temporary:
                 staged = Path(temporary) / "executorch"
                 acquisition["copy_sources"](source, staged, editable=editable)
+                if metal_jit:
+                    jit["apply_in_snapshot"](staged)
                 staged.rename(snapshot)
         backend_options = (
             [
@@ -256,7 +262,9 @@ def main(*, editable: bool = False) -> None:
             else:
                 raise RuntimeError("The ExecuTorch build did not provide MLX_METALLIB_PATH")
         staging = runpy.run_path(str(ROOT / "packaging/stage.py"))
-        staging["stage"](source, worker, editable=editable)
+        staging["stage"](
+            source, worker, editable=editable, native_patch=jit["metadata"]() if metal_jit else None
+        )
 
 
 if __name__ == "__main__":

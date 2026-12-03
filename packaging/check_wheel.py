@@ -31,7 +31,9 @@ def check_wheel(wheel: Path) -> None:
     candidate_tag = wheel.name.removeprefix(f"muse_glimmer-{version}-").removesuffix(".whl")
     cuda = candidate_tag in cuda_tags
     tag = candidate_tag if cuda else f"py3-none-macosx_{target[0]}_0_arm64"
-    if wheel.name != f"muse_glimmer-{version}-{tag}.whl":
+    local_jit = candidate_tag == f"1metaljit-{tag}" and not cuda
+    expected = f"muse_glimmer-{version}-{'1metaljit-' if local_jit else ''}{tag}.whl"
+    if wheel.name != expected:
         raise ValueError(f"Expected muse-glimmer {version} ({tag}), got {wheel.name}")
     with zipfile.ZipFile(wheel) as archive, tempfile.TemporaryDirectory() as directory:
         # Setuptools can place the package at the root or under .data/purelib.
@@ -62,6 +64,11 @@ def check_wheel(wheel: Path) -> None:
             or "local_changes" in provenance
         ):
             raise ValueError("Release wheels require a clean, pinned ExecuTorch revision")
+        if local_jit or "native_patch" in provenance:
+            jit = runpy.run_path(str(ROOT / "packaging/metal_jit.py"))
+            if (not local_jit or provenance["revision"] != jit["PIN"]
+                or provenance.get("native_patch") != jit["metadata"]()):
+                raise ValueError("Metal JIT wheel build tag and native provenance must agree")
         info = archive.getinfo(worker_name)
         if not (info.external_attr >> 16) & 0o111:
             raise ValueError("Packaged worker is not executable")
