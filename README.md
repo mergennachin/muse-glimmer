@@ -1,10 +1,11 @@
 # muse-glimmer
 
-Run [Muse Glimmer 30B](https://ai.meta.com/research/publications/muse-glimmer-30b-an-on-device-agentic-model/) on your own machine. No API key needed.
+Serve [Muse Glimmer 30B](https://ai.meta.com/research/publications/muse-glimmer-30b-an-on-device-agentic-model/) locally. Development preview.
 
-## Get started
+**Supported platforms:** macOS 26.2+ on Apple silicon and Linux with glibc 2.34+, an x86-64-v2 CPU, and an NVIDIA driver supporting CUDA 13.2. Requires Python 3.11+.
+The CUDA model was tested on an 80 GB A100 and exceeds Ada GPUs’ shared-memory limit.
 
-With Python 3.11 or newer:
+## Quickstart
 
 ```sh
 pip install --pre muse-glimmer
@@ -12,33 +13,121 @@ muse-glimmer pull 1.0
 muse-glimmer serve
 ```
 
-On an Apple silicon Mac (macOS 26.2+), the default model handles text and images and downloads about 21.2 GB. On [supported NVIDIA Linux systems](CONTRIBUTING.md#linux), the default is text-only. To see what your installed version offers, run `muse-glimmer pull 1.0 --list`.
+Serves at `http://127.0.0.1:8000` with a live terminal HUD. **Ctrl+C** stops it.
 
-## Ask a question
+<details>
+<summary>Create a Python environment (Conda or uv)</summary>
 
-Leave the server running and open Python in another terminal:
+With Conda:
+
+```sh
+conda create -yn glimmer python=3.12
+conda activate glimmer
+```
+
+Or [uv](https://docs.astral.sh/uv/getting-started/installation/):
+
+```sh
+uv venv --python 3.12 --seed .venv
+source .venv/bin/activate
+```
+
+</details>
+
+<details>
+<summary>Install from source</summary>
+
+Linux builds require Git, Make, the CUDA 13.2 toolkit, and a C++ toolchain with a GCC 12+ runtime.
+On macOS, set up Xcode with the Metal toolchain:
+
+```sh
+sudo xcodebuild -license accept
+xcodebuild -downloadComponent MetalToolchain
+```
+
+```sh
+git clone --recursive https://github.com/mergennachin/muse-glimmer.git
+cd muse-glimmer
+pip install -e .
+```
+
+</details>
+
+## Python client
+
+`generate` returns text. `chat` takes a message history and returns an OpenAI-style completion.
 
 ```python
 from muse_glimmer import Glimmer
 
-g = Glimmer()
-print(g.generate("Why is the sky blue?"))
+g = Glimmer(timings=True)
+prompt = "Name a coffee shop on the moon. Reply with just the name."
+name = g.generate(prompt)
+print(name)
 
-# On Mac, try a JPEG or PNG of your own:
-print(g.generate("What’s in this photo?", image="photo.jpg"))
+g2 = Glimmer()
+messages = [
+    {"role": "user", "content": prompt},
+    {"role": "assistant", "content": name},
+    {"role": "user", "content": "Give that shop a one-line tagline."},
+]
+print(g2.chat(messages)["choices"][0]["message"]["content"])
 ```
 
-For OpenAI-compatible apps, use `http://127.0.0.1:8000/v1` and model `muse-glimmer-30B`. Press **Ctrl+C** in the server terminal to stop it.
+Save as `foo.py` and run `muse-glimmer serve foo.py`. See `examples/generate.py` for options.
 
-## Prefer a chat window or coding agent?
+On Apple silicon, the default model also accepts a JPEG or PNG: `g.generate("What’s in this photo?", image="photo.jpg")`.
 
-For browser chat, run these **instead of** `muse-glimmer serve`:
+## Coding agents
+
+Install [Muse](https://dev.meta.ai/products/muse-code), [Pi](https://github.com/earendil-works/pi),
+[Oh My Pi](https://omp.sh), [Hermes Agent](https://hermes-agent.nousresearch.com/),
+or [OpenCode](https://opencode.ai), then launch from your project directory:
+
+```sh
+muse-glimmer serve muse
+```
+
+Replace `muse` with `pi`, `omp`, `hermes`, or `opencode` as needed.
+No API key is needed. Exiting the agent stops the server.
+
+<img src="img/muse-code-demo.png" alt="Muse coding agent building a Pomodoro timer with Muse Glimmer" width="600">
+
+## Chat UI
+
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, set up and launch [Open WebUI](https://openwebui.com/):
 
 ```sh
 uv tool install --python 3.12 open-webui==0.13.3
 muse-glimmer serve --launch open-webui
 ```
 
-Open WebUI opens at `http://127.0.0.1:8080`. To use an installed coding agent instead, run `muse-glimmer serve pi` (or replace `pi` with `muse`, `omp`, `hermes`, or `opencode`).
+Your browser opens at `http://127.0.0.1:8080`. Chats are saved locally. **Ctrl+C** stops both servers.
 
-[Server settings](default_config.toml) · [Build from source](CONTRIBUTING.md)
+<img src="img/open-webui-demo.png" alt="Chatting with Muse Glimmer in Open WebUI" width="600">
+
+## Smoke test
+
+With the server running, open another terminal:
+
+```sh
+curl --fail-with-body http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "muse-glimmer-30B",
+    "messages": [{"role": "user", "content": "Say hello."}],
+    "max_tokens": 512,
+    "temperature": 0.7
+  }'
+```
+
+## Options
+
+For model selection, downloads, and server options:
+
+```sh
+muse-glimmer pull --help
+muse-glimmer serve --help
+```
+
+[default_config.toml](default_config.toml) documents the configuration settings.

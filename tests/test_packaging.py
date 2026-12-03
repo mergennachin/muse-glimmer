@@ -67,7 +67,7 @@ def test_installed_package_uses_its_own_shared_resources(tmp_path, mode):
         metadata = Parser().parsestr(archive.read(metadata_name).decode())
         description = metadata.get_payload()
         assert "pip install --pre muse-glimmer" in description
-        assert "CONTRIBUTING.md" in description
+        assert "pip install -e ." in description
         if platform.system() == "Linux":
             assert wheel.name.endswith("-py3-none-linux_x86_64.whl")
         else:
@@ -79,7 +79,7 @@ def test_installed_package_uses_its_own_shared_resources(tmp_path, mode):
         source_url = f"https://github.com/mergennachin/muse-glimmer/tree/v{metadata['Version']}"
         assert f"Source, {source_url}" in metadata.get_all("Project-URL")
         assert f"/blob/v{metadata['Version']}/default_config.toml" in description
-    assert "pip install -e ." in (root / "CONTRIBUTING.md").read_text()
+    assert "pip install -e ." in (project / "README.md").read_text()
     run([str(python), "-I", "-m", "pip", "install", "--no-index", "--no-deps", str(wheel)])
     if mode == "wheel":
         shutil.rmtree(project)

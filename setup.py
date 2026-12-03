@@ -111,8 +111,9 @@ repository = "https://github.com/mergennachin/muse-glimmer"
 source_url = f"{repository}/tree/v{version}"
 # Use the same installation instructions on GitHub and PyPI.
 readme = (root / "README.md").read_text()
-for doc in ("default_config.toml", "CONTRIBUTING.md"):
-    readme = readme.replace(f"]({doc}", f"]({repository}/blob/v{version}/{doc}")
+readme = readme.replace(
+    "(default_config.toml)", f"({repository}/blob/v{version}/default_config.toml)"
+)
 readme = readme.replace('src="img/', f'src="{repository}/raw/v{version}/img/')
 
 setup(
