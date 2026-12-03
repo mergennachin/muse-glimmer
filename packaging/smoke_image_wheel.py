@@ -1,4 +1,4 @@
-"""Live Metal image regression. Run with the installed wheel's `python -I`; never pulls models."""
+"""Live image regression for Metal DFlash2 and CUDA solo. Use the installed wheel's `python -I`."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import sys
 import sysconfig
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from importlib.metadata import version
 from pathlib import Path
@@ -94,12 +95,20 @@ def png(rgb: tuple[int, int, int], level: int = 6) -> bytes:
     )
 
 
-@contextmanager
-def dedicated_server(model: Path, entries: int, out: Path):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    command = [
+def server_command(model: Path, entries: int, port: int) -> list[str]:
+    if sys.platform == "linux":
+        if not (model.parent / "aoti_cuda_blob.ptd").is_file():
+            raise ValueError("CUDA solo image export requires aoti_cuda_blob.ptd beside the PTE")
+        mode = ["--no-dflash", "--dflash-n-draft", "0", "--context", "2048"]
+    elif sys.platform == "darwin":
+        if model.stem not in VARIANTS:
+            raise ValueError("expected a named Metal image DFlash2 export")
+        mode = ["--dflash", "--dflash-n-draft", "7", "--context", "4096"]
+    else:
+        raise ValueError("expected Linux/CUDA or macOS/Metal")
+    if not runtime.supports_images(model):
+        raise ValueError("expected a vision-enabled PTE with its sibling pos_embed.bin")
+    return [
         sys.executable,
         "-I",
         "-m",
@@ -107,11 +116,7 @@ def dedicated_server(model: Path, entries: int, out: Path):
         "serve",
         "--model",
         str(model),
-        "--dflash",
-        "--dflash-n-draft",
-        "7",
-        "--context",
-        "4096",
+        *mode,
         "--concurrency",
         "4",
         "--prefix-cache-entries",
@@ -123,6 +128,14 @@ def dedicated_server(model: Path, entries: int, out: Path):
         "--port",
         str(port),
     ]
+
+
+@contextmanager
+def dedicated_server(model: Path, entries: int, out: Path):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    command = server_command(model, entries, port)
     (out / "command.json").write_text(json.dumps(command, indent=2))
     log_path = out / "server.log"
     with log_path.open("wb") as log:
@@ -201,14 +214,8 @@ def trial(port: int, entries: int, out: Path) -> str:
     blue = png((8, 11, 242))
     if red2 == red:
         raise ValueError("re-encoded fixture is not distinct")
-    rows = {}
-    for sid, image, question, color in [
-        ("seed", red, QUESTION, "red"),
-        ("exact", red, QUESTION, "red"),
-        ("reencoded", red2, QUESTION, "red"),
-        ("shared", red, "Name the predominant color in one word.", "red"),
-        ("changed", blue, QUESTION, "blue"),
-    ]:
+    def ask(sid: str, image: bytes, question: str, color: str) -> dict:
+        started = time.monotonic()
         reply = client.chat(
             [
                 {"role": "system", "content": SYSTEM},
@@ -227,27 +234,49 @@ def trial(port: int, entries: int, out: Path) -> str:
         )
         choice = reply["choices"][0]
         usage = reply["usage"]
-        row = rows[sid] = dict(
+        row = dict(
+            started=started,
+            finished=time.monotonic(),
             answer=choice["message"]["content"],
             finish=choice["finish_reason"],
             prompt=usage["prompt_tokens"],
             cached=usage["prompt_tokens_details"]["cached_tokens"],
         )
-        with (out / "sessions.jsonl").open("a") as f:
-            print(json.dumps({"session": sid, **row}), file=f)
         if row["finish"] != "stop" or not 0 <= row["cached"] < row["prompt"]:
             raise ValueError(f"incomplete response or invalid cached token count: {row}")
         check_color(row["answer"], color)
-        # Exact hits after DELETE cannot be continuations of the original named session.
+        return row
+
+    def close_session(sid: str) -> None:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
         try:
             conn.request("DELETE", f"/v1/sessions/{sid}")
             response = conn.getresponse()
-            if response.status != 200:
-                raise RuntimeError(f"delete {sid}: {response.status} {response.read(300)!r}")
+            if response.status != 200 or json.load(response).get("closed") is not True:
+                raise RuntimeError(f"could not close {sid} (HTTP {response.status})")
         finally:
             conn.close()
+
+    rows = {"seed": ask("seed", red, QUESTION, "red")}
+    # Close the source session before any new request can hit its prefix.
+    close_session("seed")
+    cases = [
+        ("exact", red, QUESTION, "red"),
+        ("reencoded", red2, QUESTION, "red"),
+        ("shared", red, "Name the predominant color in one word.", "red"),
+        ("changed", blue, QUESTION, "blue"),
+    ]
+    with ThreadPoolExecutor(max_workers=len(cases)) as pool:
+        pending = {case[0]: pool.submit(ask, *case) for case in cases}
+        rows.update({sid: future.result() for sid, future in pending.items()})
+    with (out / "sessions.jsonl").open("w") as f:
+        for sid, row in rows.items():
+            print(json.dumps({"session": sid, **row}), file=f)
+    if max(rows[sid]["started"] for sid in pending) >= min(rows[sid]["finished"] for sid in pending):
+        raise ValueError("the four named image requests did not overlap")
     check_cache(rows, entries)
+    for sid in pending:
+        close_session(sid)
     # Also cover the public image= convenience interface without warming the seed.
     answer = client.generate(QUESTION, image=blue, system=SYSTEM, temperature=0, max_tokens=128)
     check_color(answer, "blue")
@@ -260,7 +289,7 @@ def main():
         "--wheel", required=True, type=Path, help="exact wheel installed in this environment"
     )
     parser.add_argument(
-        "--model", required=True, type=Path, help="local image DFlash2 PTE or its export directory"
+        "--model", required=True, type=Path, help="local CUDA solo or Metal DFlash2 image PTE or export directory"
     )
     parser.add_argument(
         "--output", required=True, type=Path, help="new directory for logs and results"
@@ -271,12 +300,8 @@ def main():
         help="repeat workload on a second fresh worker with 0 entries",
     )
     args = parser.parse_args()
-    if sys.platform != "darwin":
-        parser.error("these exports require Apple silicon/Metal")
     # Do not resolve the PTE symlink: it may be in an HF snapshot beside pos_embed.bin.
     model = runtime.resolve_model(args.model.expanduser().absolute())
-    if model.stem not in VARIANTS or not runtime.supports_images(model):
-        parser.error("expected a named Metal image DFlash2 export with its pos_embed.bin")
     provenance = verify_install(args.wheel.resolve())
     output = args.output.absolute()
     output.mkdir(parents=True, exist_ok=False)
