@@ -38,11 +38,11 @@ def gcc_runtime_notices(openmp: bool, share: Path = Path("/usr/share")) -> list[
     return [f"--- GNU runtime ({components})/{path.name} ---\n\n{path.read_text()}\n" for path in files]
 
 
-def stage(source: Path, worker_dir: Path, *, editable: bool = False, native_patch=None) -> None:
+def stage(source: Path, worker_dir: Path, *, editable: bool = False) -> None:
     # Validate the entire replacement before touching an existing editable install.
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=PACKAGE) as temporary:
         staged = Path(temporary)
-        revision = _stage(source, worker_dir, staged, editable=editable, native_patch=native_patch)
+        revision = _stage(source, worker_dir, staged, editable=editable)
         for name in ("_vendor", "_native"):
             destination = PACKAGE / name
             if destination.exists():
@@ -51,7 +51,7 @@ def stage(source: Path, worker_dir: Path, *, editable: bool = False, native_patc
     print(f"Packaged {platform.system()} runtime from ExecuTorch {revision}")
 
 
-def _stage(source: Path, worker_dir: Path, package: Path, *, editable: bool, native_patch=None) -> str:
+def _stage(source: Path, worker_dir: Path, package: Path, *, editable: bool) -> str:
     acquisition = runpy.run_path(str(ROOT / "packaging/source.py"))
     metadata = acquisition["source_metadata"]()
     revision = metadata["revision"]
@@ -60,8 +60,6 @@ def _stage(source: Path, worker_dir: Path, package: Path, *, editable: bool, nat
         local_changes = acquisition["local_source_hash"](source)
         if local_changes:
             metadata["local_changes"] = local_changes
-    if native_patch:
-        metadata["native_patch"] = native_patch
     worker = worker_dir / "muse_glimmer_batching_worker"
     cuda = platform.system() == "Linux"
     if cuda:
