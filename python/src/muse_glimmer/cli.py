@@ -94,7 +94,7 @@ by the client on each request.""",
     )
     command.add_argument("--host", help=f"Listening address (default: {default_value('host')})")
     command.add_argument("--port", type=int, help=f"Listening port (default: {default_value('port')})")
-    command.add_argument("--context", type=int, help=f"Tokens per conversation; must fit the model (default: {default_value('context')})")
+    command.add_argument("--context", type=int, help=f"Tokens per conversation (default: selected model's context, otherwise {default_value('context')})")
     command.add_argument("--concurrency", type=int, help=f"Concurrent sessions; higher values use more memory (default: {default_value('concurrency')})")
     command.add_argument("--prefix-cache-entries", type=int, help=f"Cached prompt prefixes; 0 disables caching (default: {default_value('prefix_cache_entries')})")
     command.add_argument(
@@ -177,7 +177,8 @@ def main(argv: list[str] | None = None) -> int:
             model = pulled.path if pulled else None
             if pulled:
                 settings = load_settings(
-                    values, args.config, model_defaults={"dflash": pulled.dflash}
+                    values, args.config,
+                    model_defaults=pulled.model_dump(exclude={"path"}, exclude_none=True),
                 )
         if model is None:
             raise ValueError("Run muse-glimmer pull 1.0 or pass --model /path/to/model.pte.")

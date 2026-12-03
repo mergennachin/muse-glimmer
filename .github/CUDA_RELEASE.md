@@ -2,34 +2,29 @@
 
 CUDA 13.2 build and serving support and the Linux workflow are implemented.
 Shared releases require both Mac and CUDA wheels. The Linux workflow audits
-the native payload and emits a `manylinux_2_34_x86_64` wheel. Model version `1.0` pins the published 17G CUDA text-solo
-export for Linux x86_64. Use [RELEASING.md](RELEASING.md)
+the native payload and emits a `manylinux_2_34_x86_64` wheel. Model version
+`1.0` defaults to 17G DFlash2 on Linux. Both 17G and Dynamic are available
+with DFlash2 (131,056-token context) or text-solo (131,072). Use [RELEASING.md](RELEASING.md)
 for the manual Linux validation workflow and the shared release pipeline. Keep
 the top-level README limited to working user flows.
 
 ## Local validation status
 
-The 17G text-solo CUDA export completed with static forward sizes `1,4` and a
-dynamic method through 512 tokens. The installed-wheel live smoke suite passed
-17 completed requests and intentional disconnect recovery with four concurrent
-requests, including streaming, tools, and prefix reuse. The existing reversed
-tool-result case was skipped for ExecuTorch issue 25299.
+All four checkpoints passed A100 validation with static widths 1, 2, 4, 8, 16,
+32 and 64, dynamic widths 65 and 512, and eight concurrent short requests.
+Each checkpoint's `provenance.json` records its export command, context checks,
+tool-calling smoke test and timings.
+[Published checkpoints](https://huggingface.co/SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE/tree/59b51f6dac8f13920ef8fef494210dc1da2339bc)
 
-The rebuilt 26 MB wheel bundles `libstdc++` and `libgcc` and passed this live
-smoke suite without PyTorch, build tools on PATH, or an `LD_LIBRARY_PATH`
-override. This resolves the model-loading failure caused by the host's older
-`libstdc++`. Fresh binary-only installation and a real editable source install
-also passed. Source builds retain PyTorch 2.15.0+cu132 for code generation and
-native headers; wheel installation and serving do not need PyTorch.
+The wheel bundles `libstdc++` and `libgcc`. Source builds use PyTorch
+2.15.0+cu132 for code generation and native headers. Wheel installation
+and serving run without PyTorch.
 
 ## Known limitations
 
-- **GPU compatibility.** Two prefill kernels in the published 1.0 PTE request
-  147,456 bytes (144 KiB) of dynamic shared memory per block. The `compute_80`
-  PTX fallback retains those launch requirements. They exceed Ada's 99 KiB
-  per-block limit, including on the RTX 6000 Ada. Supporting Ada requires a
-  compatible export and a prefill test on that architecture.
-  [Published export](https://huggingface.co/SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE/tree/ba91280191bf65c01b324066be05e8755f1754b1/muse-glimmer-k-quant-17G-128K-text-solo-cuda) · [NVIDIA Ada limits](https://docs.nvidia.com/cuda/ada-tuning-guide/index.html#occupancy)
+- **GPU compatibility.** The checkpoints include native SM80 code and
+  `compute_80` PTX with a 101,376-byte Triton shared-memory cap per block.
+  GPU validation covers the A100. Ada and RTX 5090 remain untested.
 - **ELF symbol versions.** The wheel checker catches missing library names but
   can accept a missing symbol version. For example, `ldd` can report
   `GLIBCXX_3.4.30` missing and still exit successfully. Inspect loader
@@ -37,8 +32,8 @@ native headers; wheel installation and serving do not need PyTorch.
 - **Release smoke coverage.** Linux CI passes a local model to the smoke helper,
   which sets `--context 4096`. To check the user quickstart, run
   `muse-glimmer pull 1.0` followed by `muse-glimmer serve` with the installed
-  wheel. This path passed locally on the A100 with the default 131,072-token
-  context and short prompts. A full-length 128K request remains unverified.
+  wheel. The catalog sets the DFlash2 context to 131,056 to reserve 16 draft
+  tokens. Validation exercised short prompts at the context limit setting.
 
 ## Supported Linux baseline
 
@@ -47,7 +42,8 @@ supporting CUDA 13.2. Older-glibc support is outside the initial release scope;
 rebuilding against manylinux_2_28 is not an acceptance requirement. The Linux workflow audits a raw `linux_x86_64` wheel and repairs it to
 `manylinux_2_34_x86_64` before recording, attesting, or testing it.
 Auditwheel's default ISA check assumes x86-64-v1, so the workflow disables that
-check and uses `check_wheel.py` to enforce the documented x86-64-v2 maximum.
+check and uses `check_wheel.py` to enforce the x86-64-v2 maximum for the wheel.
+The separately downloaded checkpoints set the AOTInductor host target to x86-64-v3.
 The platform tag encodes the glibc ABI; users must also meet the documented CPU
 and GPU requirements. The CUDA 13.2 build and live model smoke have been
 validated on sm80.
@@ -68,8 +64,9 @@ artifacts.
 hf download meta-models/Muse-Glimmer-30B-GGUF \
   Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf \
   --revision b44f1072cf75e918a1b82a3a17b45c4389b076e7 --local-dir models
-python packaging/export_cuda.py \
-  --checkpoint models/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf
+ET_CUDA_TARGET_SMEM_BYTES=101376 ATEN_CPU_CAPABILITY=avx2 TORCHINDUCTOR_CPP_MARCH=x86-64-v3 \
+  python packaging/export_cuda.py --checkpoint models/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf \
+  --forward-sizes 1,2,4,8,16,32,64 --max-kv-seqs 24
 ```
 
 The exporter verifies the source checksum and writes the PTE, its companion

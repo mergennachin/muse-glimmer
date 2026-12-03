@@ -167,20 +167,49 @@ def test_image_dflash2_metal_pull_and_offline_serve(hub, monkeypatch, capsys, qu
     assert f"{variant}{recommended} [incomplete]" in capsys.readouterr().out
 
 
-def test_linux_1_0_recommends_and_pulls_the_complete_cuda_export(hub, monkeypatch, capsys):
+@pytest.mark.parametrize("quant", ["17G", "dynamic"])
+@pytest.mark.parametrize("dflash", [True, False])
+def test_linux_1_0_pull_then_serve(hub, monkeypatch, capsys, quant, dflash):
     monkeypatch.setattr(download.platform, "system", lambda: "Linux")
     monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
-    folder = "muse-glimmer-k-quant-17G-128K-text-solo-cuda"
+    mode = "131056-text-dflash2" if dflash else "128K-text-solo"
+    folder = f"muse-glimmer-k-quant-{quant}-{mode}-cuda"
     filenames = [f"{folder}/{folder}.pte", f"{folder}/aoti_cuda_blob.ptd"]
     files(hub, *filenames)
     assert main(["pull", "--list", "1.0"]) == 0
     listing = capsys.readouterr().out
-    assert f"{folder} [recommended]" in listing and "-metal" not in listing
-    assert main(["pull", "1.0"]) == 0
+    assert "muse-glimmer-k-quant-17G-131056-text-dflash2-cuda [recommended]" in listing
+    assert listing.count("[recommended]") == 1 and "-metal" not in listing
+    args = ["pull", "1.0"]
+    if quant != "17G" or not dflash:
+        args.extend(["--variant", folder])
+    assert main(args) == 0
     assert [item.args[1] for item in hub.fetch.call_args_list] == filenames
-    revision = hub.api.model_info.call_args.kwargs["revision"]
-    assert len(revision) == 40 and all(c in "0123456789abcdef" for c in revision)
-    assert download.default_model() == download.PulledModel(path=hub.snapshot / filenames[0], dflash=False)
+    hub.api.model_info.assert_called_once_with(
+        "SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE",
+        revision="59b51f6dac8f13920ef8fef494210dc1da2339bc", files_metadata=True,
+    )
+    model = hub.snapshot / filenames[0]
+    selected = download.PulledModel(path=model, dflash=dflash, context=131056 if dflash else None)
+    assert download.default_model() == selected
+
+    hub.state.unlink()
+    download.snapshot_download.side_effect = None
+    download.snapshot_download.return_value = str(hub.snapshot)
+    hub.api.model_info.side_effect = AssertionError("offline pull must use the cached pair")
+    assert main(args) == 0
+    assert download.default_model() == selected
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve"]) == 0
+    chosen, settings = serve.call_args.args
+    options = runtime.server_options(chosen, settings)
+    assert chosen == model
+    assert ("--dflash" in options) is dflash
+    if dflash:
+        assert options[options.index("--dflash-n-draft") + 1] == "7"
+    assert options[options.index("--max-context") + 1] == ("131056" if dflash else "131072")
+    assert options[options.index("--data-path") + 1] == str(model.with_name("aoti_cuda_blob.ptd"))
 
 
 @pytest.mark.parametrize(
@@ -509,7 +538,7 @@ def test_empty_default_does_not_select_current_directory(hub, monkeypatch, capsy
 
 @pytest.mark.parametrize("override", [None, "cli", "config"])
 def test_pulled_dflash_setting_and_explicit_overrides(hub, monkeypatch, tmp_path, override):
-    source = download.ModelSource(repo_id="owner/repo", revision="v1", directory=".", dflash=True)
+    source = download.ModelSource(repo_id="owner/repo", revision="v1", directory=".", dflash=True, context=8192)
     monkeypatch.setattr(download, "_model_source", lambda *args: source)
     files(hub, "model.pte")
     download.pull("1.0")
@@ -517,19 +546,22 @@ def test_pulled_dflash_setting_and_explicit_overrides(hub, monkeypatch, tmp_path
     monkeypatch.setattr(runtime, "serve", serve)
     args = ["serve"]
     if override == "cli":
-        args.append("--no-dflash")
+        args.extend(["--no-dflash", "--context", "4096"])
     elif override == "config":
         config = tmp_path / "settings.toml"
-        config.write_text("dflash = false\n")
+        config.write_text("dflash = false\ncontext = 4096\n")
         args.extend(["--config", str(config)])
     assert main(args) == 0
     assert serve.call_args.args[1].dflash is (override is None)
+    assert serve.call_args.args[1].context == (8192 if override is None else 4096)
 
     # Pulling a solo checkpoint must reset the mode saved by a previous pull.
     source.dflash = False
+    source.context = None
     download.pull("1.0")
     assert main(["serve"]) == 0
     assert serve.call_args.args[1].dflash is False
+    assert serve.call_args.args[1].context == 131072
 
 
 def test_legacy_default_path_still_serves(hub, monkeypatch):
