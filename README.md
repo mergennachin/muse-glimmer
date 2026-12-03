@@ -103,6 +103,7 @@ muse-glimmer serve --launch open-webui
 ```
 
 Your browser opens at `http://127.0.0.1:8080`. Chats are saved locally. **Ctrl+C** stops both servers.
+With an image model, you can ask follow-up questions about one image per chat. Start a new chat for a different image.
 
 <img src="img/open-webui-demo.png" alt="Chatting with Muse Glimmer in Open WebUI" width="600">
 

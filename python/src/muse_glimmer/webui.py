@@ -73,6 +73,16 @@ def _environment(data: Path, origin: str, webui_origin: str, model: Path) -> dic
         SCARF_NO_ANALYTICS="true",
         DO_NOT_TRACK="true",
     )
+    if images:
+        # The picker cap only covers new attachments; WebUI resends earlier images too.
+        env["RAG_FILE_MAX_COUNT"] = "1"
+        env["WEBUI_BANNERS"] = json.dumps([{
+            "id": "glimmer-one-image",
+            "type": "info",
+            "content": "Use one image per chat. You can keep asking about it here. Start a new chat for a different image.",
+            "dismissible": False,
+            "timestamp": 0,
+        }])
     return env
 
 

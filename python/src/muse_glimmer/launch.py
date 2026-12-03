@@ -182,6 +182,9 @@ def launch_agent(model: Path, settings: Settings, name: str) -> int:
             # OMP inherits extensions into subagents. Keep its model roles
             # and auxiliary inference on the local provider for this run.
             env["OMP_SKIP_SETUP"] = "1"
+            if "image" in input_modalities:
+                # Glimmer accepts JPEG and PNG, not OMP's optional WebP resize output.
+                env["OMP_NO_WEBP"] = "1"
             local_model = f"muse-glimmer/{MODEL_ID}"
             command = [
                 binary,

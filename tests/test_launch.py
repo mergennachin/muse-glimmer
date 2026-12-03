@@ -487,11 +487,22 @@ def test_launch_image_capabilities(tmp_path, monkeypatch, system, sidecar, image
         model.with_name("pos_embed.bin").touch()
     monkeypatch.setattr(launch.platform, "system", lambda: system)
 
+    monkeypatch.setenv("OMP_NO_WEBP", "0")
+    monkeypatch.delenv("WEBUI_BANNERS", raising=False)
+    monkeypatch.delenv("RAG_FILE_MAX_COUNT", raising=False)
     if client == "open-webui":
         env = webui._environment(tmp_path, "http://localhost:8000", "http://localhost:8080", model)
         capabilities = json.loads(env["DEFAULT_MODEL_METADATA"])["capabilities"]
         assert capabilities["vision"] is images
         assert capabilities["file_upload"] is images
+        if images:
+            assert env["RAG_FILE_MAX_COUNT"] == "1"
+            banner, = json.loads(env["WEBUI_BANNERS"])
+            assert not banner["dismissible"]
+            assert "one image per chat" in banner["content"].lower()
+            assert "start a new chat" in banner["content"].lower()
+        else:
+            assert "WEBUI_BANNERS" not in env and "RAG_FILE_MAX_COUNT" not in env
         return
 
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi-agent"))
@@ -500,6 +511,8 @@ def test_launch_image_capabilities(tmp_path, monkeypatch, system, sidecar, image
     monkeypatch.setattr(launch, "_launch", start)
     launch.launch_agent(model, load_settings({}), client)
     env = start.call_args.args[-1]
+    assert env["OMP_NO_WEBP"] == ("1" if client == "omp" and images else "0")
+    assert os.environ["OMP_NO_WEBP"] == "0"
     if client == "opencode":
         config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
         model_config = config["providers"]["muse-glimmer"]["models"][launch.MODEL_ID]
