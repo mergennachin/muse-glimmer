@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import json
 import platform
 import socket
 from contextlib import ExitStack
@@ -65,21 +66,28 @@ def native_dir() -> Path:
     return Path(__file__).with_name("_native")
 
 
+# A .ptn is a native-backend export that the ggml engine runs on platforms
+# without a specialized .pte.
+MODEL_SUFFIXES = (".pte", ".ptn")
+
+
 def resolve_model(path: Path) -> Path:
     path = path.expanduser()
     if path.is_dir():
-        models = sorted(file for file in path.iterdir() if file.is_file() and file.suffix == ".pte")
+        models = sorted(
+            file for file in path.iterdir() if file.is_file() and file.suffix in MODEL_SUFFIXES
+        )
         if not models:
-            raise ValueError(f"No .pte file found directly in {path}.")
+            raise ValueError(f"No .pte or .ptn file found directly in {path}.")
         if len(models) > 1:
             raise ValueError(
-                f"Multiple .pte files in {path}. Pass the explicit file with --model:\n"
+                f"Multiple models in {path}. Pass the explicit file with --model:\n"
                 + "\n".join(f"  {file}" for file in models)
             )
         return models[0]
-    if not path.is_file() or path.suffix != ".pte":
+    if not path.is_file() or path.suffix not in MODEL_SUFFIXES:
         raise ValueError(
-            f"Expected an existing .pte file or export directory: {path}.\n"
+            f"Expected an existing .pte or .ptn file or export directory: {path}.\n"
             "Run muse-glimmer pull --list to choose a model to download, "
             "or use --model /path/to/model.pte for a local file."
         )
@@ -98,6 +106,18 @@ def supports_images(model: Path) -> bool:
         return False
 
 
+def is_native(model: Path) -> bool:
+    return model.suffix == ".ptn"
+
+
+def worker_backends() -> list[str]:
+    """Backends the installed batching worker was built with."""
+    path = native_dir() / "backends.json"
+    if not path.is_file():
+        return ["cuda" if platform.system() == "Linux" else "mlx"]
+    return json.loads(path.read_text())["backends"]
+
+
 def server_options(model: Path, settings: Settings) -> list[str]:
     tokenizer = resource_path("tokenizer")
     options = [
@@ -110,7 +130,7 @@ def server_options(model: Path, settings: Settings) -> list[str]:
         "--hf-tokenizer",
         str(tokenizer),
         "--backend",
-        "cuda" if platform.system() == "Linux" else "mlx",
+        "native" if is_native(model) else "cuda" if platform.system() == "Linux" else "mlx",
         "--model-id",
         MODEL_ID,
         "--max-context",
@@ -132,6 +152,12 @@ def server_options(model: Path, settings: Settings) -> list[str]:
     ]
     if settings.prefix_cache_entries > 0 and settings.prefix_checkpoint_prompt_end == "every":
         options.extend(["--prefix-checkpoint-prompt-end", "every"])
+    if is_native(model):
+        if settings.dflash:
+            raise ValueError("A .ptn model does not support speculative decoding; use --no-dflash.")
+        # Only macOS builds include the native engine, which runs on Metal.
+        options.extend(["--native-device", "gpu", "--native-kv-dtype", "fp16"])
+        return options
     if platform.system() == "Linux":
         data = model.with_name("aoti_cuda_blob.ptd")
         if not data.is_file():
@@ -172,6 +198,8 @@ def serve(
                 raise OSError(f"No supported listening addresses for {settings.host!r}")
         if not (native_dir() / "muse_glimmer_batching_worker").is_file():
             raise ValueError("Native runtime missing. Reinstall muse-glimmer.")
+        if is_native(model) and "native" not in worker_backends():
+            raise ValueError("This muse-glimmer build cannot serve .ptn models.")
         import uvicorn
 
         from ._vendor.llm_server.hud.metrics import Metrics

@@ -45,6 +45,7 @@ def check_wheel(wheel: Path) -> None:
             "_native/muse_glimmer_batching_worker",
             *(() if cuda else ("_native/mlx.metallib",)),
             "_native/THIRD_PARTY_NOTICES",
+            "_native/backends.json",
             "_vendor/LICENSE",
             "_vendor/muse/serve_batching.py",
             "_vendor/llm_server/server.py",
@@ -57,6 +58,9 @@ def check_wheel(wheel: Path) -> None:
             if not archive.getinfo(f"{package}/{name}").file_size:
                 raise ValueError(f"Empty wheel resource: {name}")
         provenance = json.loads(archive.read(f"{package}/_vendor/provenance.json"))
+        backends = json.loads(archive.read(f"{package}/_native/backends.json"))["backends"]
+        if backends not in ((["cuda"],) if cuda else (["mlx"], ["mlx", "native"])):
+            raise ValueError(f"Unexpected worker backends: {backends}")
         if (
             not re.fullmatch(r"[0-9a-f]{40}", provenance["revision"])
             or "local_changes" in provenance

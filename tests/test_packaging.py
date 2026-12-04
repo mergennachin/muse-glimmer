@@ -1,5 +1,6 @@
 """Build and install real wheels in isolation; native compilation is not exercised."""
 
+import json
 import os
 import platform
 import runpy
@@ -140,13 +141,14 @@ def test_failed_staging_preserves_installed_runtime(tmp_path, monkeypatch, failu
     worker.mkdir(parents=True)
     for name in ("muse_glimmer_batching_worker", "mlx.metallib"):
         (worker / name).write_bytes(b"new artifact")
+    (worker / "backends.json").write_text('{"backends": ["mlx"]}\n')
     monkeypatch.setattr(
         runpy,
         "run_path",
         lambda _: {
             "source_metadata": lambda: {"revision": "a" * 40},
             "validate_checkout": lambda *args, **kwargs: None,
-            "MLX_SUBMODULES": [],
+            "required_submodules": lambda **kwargs: [],
         },
     )
     monkeypatch.setattr(
@@ -207,3 +209,50 @@ def test_source_build_requires_supported_host_and_sdk(monkeypatch, host, sdk, er
             check("26.2")
     else:
         check("26.2")
+
+
+@pytest.mark.parametrize(
+    ("backends", "accepted"),
+    [(["mlx"], True), (["mlx", "native"], True), (["native"], False), (["cuda"], False)],
+)
+def test_wheel_check_validates_mac_worker_backends(tmp_path, backends, accepted):
+    root = Path(__file__).resolve().parents[1]
+    module = runpy.run_path(str(root / "packaging/check_wheel.py"))
+    project = module["tomllib"].loads((root / "pyproject.toml").read_text())
+    version = project["project"]["version"]
+    major = project["tool"]["muse-glimmer"]["macos-deployment-target"].split(".")[0]
+    wheel = tmp_path / f"muse_glimmer-{version}-py3-none-macosx_{major}_0_arm64.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name in (
+            "_native/muse_glimmer_batching_worker",
+            "_native/mlx.metallib",
+            "_native/THIRD_PARTY_NOTICES",
+            "_vendor/LICENSE",
+            "_vendor/muse/serve_batching.py",
+            "_vendor/llm_server/server.py",
+            "default_config.toml",
+            "models.yaml",
+            "tokenizer/tokenizer.json",
+            "tokenizer/tokenizer_config.json",
+            "tokenizer/chat_template.jinja",
+        ):
+            archive.writestr(f"muse_glimmer/{name}", "x")
+        archive.writestr("muse_glimmer/_native/backends.json", json.dumps({"backends": backends}))
+        # Local changes fail the next check, which an accepted backend list reaches.
+        archive.writestr(
+            "muse_glimmer/_vendor/provenance.json",
+            json.dumps({"revision": "a" * 40, "local_changes": "b"}),
+        )
+    with pytest.raises(ValueError, match="clean, pinned" if accepted else "worker backends"):
+        module["check_wheel"](wheel)
+
+
+@pytest.mark.parametrize(
+    ("system", "native", "llama"), [("Darwin", False, False), ("Darwin", True, True), ("Linux", True, False)]
+)
+def test_llama_cpp_is_required_only_for_native_builds(monkeypatch, system, native, llama):
+    module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/source.py"))
+    monkeypatch.setattr(platform, "system", lambda: system)
+    submodules = module["required_submodules"](native=native)
+    assert ("backends/native/third-party/llama.cpp" in submodules) == llama
+    assert ("backends/mlx/third-party/mlx" in submodules) == (system == "Darwin")

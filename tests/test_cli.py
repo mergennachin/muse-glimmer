@@ -1,3 +1,4 @@
+import json
 import platform
 import socket
 from unittest.mock import Mock
@@ -225,11 +226,13 @@ def test_default_serve_reports_missing_model(capsys, tmp_path, monkeypatch):
 def test_invalid_model_path_is_reported(tmp_path, name, capsys):
     (tmp_path / "model.json").write_text("{}")
     assert main(["serve", "--model", str(tmp_path / name)]) == 1
-    assert "Expected an existing .pte file" in capsys.readouterr().err
+    assert "Expected an existing .pte or .ptn file" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("contents", [[], ["nested/model.pte"], ["first.pte", "second.pte"]])
-def test_directory_requires_exactly_one_immediate_pte(tmp_path, contents, capsys):
+@pytest.mark.parametrize(
+    "contents", [[], ["nested/model.pte"], ["first.pte", "second.pte"], ["first.pte", "second.ptn"]]
+)
+def test_directory_requires_exactly_one_immediate_model(tmp_path, contents, capsys):
     for name in contents:
         file = tmp_path / name
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -238,9 +241,9 @@ def test_directory_requires_exactly_one_immediate_pte(tmp_path, contents, capsys
     error = capsys.readouterr().err
     if len(contents) == 2:
         assert "Pass the explicit file with --model" in error
-        assert "first.pte" in error and "second.pte" in error
+        assert "first.pte" in error and contents[1] in error
     else:
-        assert "No .pte file found directly" in error
+        assert "No .pte or .ptn file found directly" in error
 
 
 def test_explicit_file_still_works_in_directory_with_multiple_models(tmp_path, monkeypatch):
@@ -254,6 +257,53 @@ def test_explicit_file_still_works_in_directory_with_multiple_models(tmp_path, m
     assert main(["serve", "--model", str(selected)]) == 0
     assert serve.call_args.args[0] == selected
     assert serve.call_args.args[1].dflash is (platform.system() != "Linux")
+
+
+def test_ptn_model_batches_on_the_native_backend_without_dflash(tmp_path, monkeypatch):
+    from muse_glimmer import runtime
+
+    (tmp_path / "model.ptn").write_bytes(b"model")
+    serve = Mock()
+    monkeypatch.setattr(runtime, "serve", serve)
+    assert main(["serve", "--model", str(tmp_path)]) == 0
+    model, settings = serve.call_args.args
+    assert model == tmp_path / "model.ptn"
+    assert settings.dflash is False
+    monkeypatch.setattr(runtime.platform, "system", lambda: "Darwin")
+    options = runtime.server_options(model, settings)
+    assert options[options.index("--worker-bin") + 1].endswith("muse_glimmer_batching_worker")
+    assert options[options.index("--backend") + 1] == "native"
+    assert options[options.index("--native-device") + 1] == "gpu"
+    assert options[options.index("--native-kv-dtype") + 1] == "fp16"
+    assert options[options.index("--prefix-cache-entries") + 1] == str(settings.prefix_cache_entries)
+    assert "--data-path" not in options and "--pos-embed-path" not in options
+
+
+def test_ptn_model_rejects_dflash(tmp_path):
+    from muse_glimmer import runtime
+
+    with pytest.raises(ValueError, match="does not support speculative decoding"):
+        runtime.server_options(tmp_path / "model.ptn", load_settings({"dflash": True}))
+
+
+@pytest.mark.parametrize(("backends", "served"), [(None, False), (["mlx"], False), (["mlx", "native"], True)])
+def test_ptn_model_needs_a_worker_built_with_the_native_backend(tmp_path, monkeypatch, backends, served):
+    from muse_glimmer import runtime
+
+    (tmp_path / "muse_glimmer_batching_worker").write_bytes(b"worker")
+    if backends is not None:
+        (tmp_path / "backends.json").write_text(json.dumps({"backends": backends}))
+    monkeypatch.setattr(runtime, "native_dir", lambda: tmp_path)
+    monkeypatch.setattr(runtime.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(runtime, "check_platform", lambda: None)
+    started = Mock(side_effect=RuntimeError("serving started"))
+    monkeypatch.setattr(runtime, "server_options", started)
+    listener = socket.socket()
+    try:
+        with pytest.raises(RuntimeError if served else ValueError):
+            runtime.serve(tmp_path / "model.ptn", load_settings({}), listener)
+    finally:
+        listener.close()
 
 
 def test_no_dflash_overrides_enabled_config(tmp_path, monkeypatch):
