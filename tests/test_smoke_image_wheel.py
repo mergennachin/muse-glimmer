@@ -1,11 +1,15 @@
 """Failure controls for the opt-in live image test; no model or worker needed."""
 
 import importlib.util
+import json
 from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Barrier, Thread
 from types import SimpleNamespace
 from zipfile import ZipFile
 
+import httpx
 import pytest
 
 spec = importlib.util.spec_from_file_location(
@@ -106,3 +110,67 @@ def test_stale_color_cannot_pass():
     smoke.check_color(" Blue.\n", "blue")
     with pytest.raises(ValueError):
         smoke.check_color("Red", "blue")
+
+
+@pytest.mark.parametrize("failure", [None, "wrong-color", "http-error"])
+def test_trial_logs_every_session_with_a_serial_server(tmp_path, monkeypatch, failure):
+    cache = {"seed": 0, "exact": 526, "reencoded": 526, "shared": 512, "changed": 256}
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, status, body):
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def do_DELETE(self):
+            self.reply(200, {"closed": True})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            sid = body.get("session_id")  # None for the final image= convenience call.
+            if sid == "changed" and failure == "http-error":
+                self.reply(503, {"error": "fixture unavailable"})
+                return
+            color = "blue" if sid is None or (sid == "changed" and not failure) else "red"
+            self.reply(200, {
+                "choices": [{"message": {"content": color}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 527, "prompt_tokens_details": {"cached_tokens": cache.get(sid, 0)}},
+            })
+
+    # All four client calls start together, but HTTPServer handles only one at a time.
+    barrier = Barrier(4, timeout=10)
+    chat = smoke.Glimmer.chat
+
+    def start_together(self, messages, **options):
+        if options.get("session_id") in ("exact", "reencoded", "shared", "changed"):
+            barrier.wait()
+        return chat(self, messages, **options)
+
+    monkeypatch.setattr(smoke.Glimmer, "chat", start_together)
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            if failure == "http-error":
+                with pytest.raises(httpx.HTTPStatusError, match="503"):
+                    smoke.trial(server.server_port, 8, tmp_path)
+            elif failure == "wrong-color":
+                with pytest.raises(ValueError, match="expected 'blue', got 'red'"):
+                    smoke.trial(server.server_port, 8, tmp_path)
+            else:
+                assert smoke.trial(server.server_port, 8, tmp_path) == "blue"
+        finally:
+            server.shutdown()
+            thread.join()
+
+    rows = [json.loads(line) for line in (tmp_path / "sessions.jsonl").read_text().splitlines()]
+    assert rows[0]["session"] == "seed" and len(rows) == len(cache)
+    by_id = {row["session"]: row for row in rows}
+    assert set(by_id) == set(cache)
+    for sid, row in by_id.items():
+        assert row["finished"] >= row["started"]
+        if failure == "http-error" and sid == "changed":
+            assert "503" in row["error"]
+        else:
+            assert row["cached"] == cache[sid] and row["finish"] == "stop"
+            assert row["answer"] == ("blue" if sid == "changed" and not failure else "red")

@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from importlib.metadata import version
 from pathlib import Path
+from threading import Lock
 from zipfile import ZipFile
 
 from muse_glimmer import Glimmer, runtime
@@ -214,34 +215,37 @@ def trial(port: int, entries: int, out: Path) -> str:
     blue = png((8, 11, 242))
     if red2 == red:
         raise ValueError("re-encoded fixture is not distinct")
+    log_lock = Lock()
+
     def ask(sid: str, image: bytes, question: str, color: str) -> dict:
-        started = time.monotonic()
-        reply = client.chat(
-            [
-                {"role": "system", "content": SYSTEM},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": PREFIX},
-                        client.image_part(image),
-                        {"type": "text", "text": question},
-                    ],
-                },
-            ],
-            session_id=sid,
-            temperature=0,
-            max_tokens=128,
-        )
-        choice = reply["choices"][0]
-        usage = reply["usage"]
-        row = dict(
-            started=started,
-            finished=time.monotonic(),
-            answer=choice["message"]["content"],
-            finish=choice["finish_reason"],
-            prompt=usage["prompt_tokens"],
-            cached=usage["prompt_tokens_details"]["cached_tokens"],
-        )
+        messages = [
+            {"role": "system", "content": SYSTEM},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": PREFIX},
+                    client.image_part(image),
+                    {"type": "text", "text": question},
+                ],
+            },
+        ]
+        row = {"session": sid, "expected": color, "started": time.monotonic()}
+        try:
+            reply = client.chat(messages, session_id=sid, temperature=0, max_tokens=128)
+            row["finished"] = time.monotonic()
+            choice = reply["choices"][0]
+            row["answer"] = choice["message"]["content"]
+            row["finish"] = choice["finish_reason"]
+            row["prompt"] = reply["usage"]["prompt_tokens"]
+            row["cached"] = reply["usage"]["prompt_tokens_details"]["cached_tokens"]
+        except Exception as exc:
+            row.setdefault("finished", time.monotonic())
+            row["error"] = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            # Persist each result before validation, even if a sibling request fails.
+            with log_lock, (out / "sessions.jsonl").open("a") as log:
+                print(json.dumps(row), file=log)
         if row["finish"] != "stop" or not 0 <= row["cached"] < row["prompt"]:
             raise ValueError(f"incomplete response or invalid cached token count: {row}")
         check_color(row["answer"], color)
@@ -269,11 +273,9 @@ def trial(port: int, entries: int, out: Path) -> str:
     with ThreadPoolExecutor(max_workers=len(cases)) as pool:
         pending = {case[0]: pool.submit(ask, *case) for case in cases}
         rows.update({sid: future.result() for sid, future in pending.items()})
-    with (out / "sessions.jsonl").open("w") as f:
-        for sid, row in rows.items():
-            print(json.dumps({"session": sid, **row}), file=f)
+    # These are client call intervals: the worker may still process the requests serially.
     if max(rows[sid]["started"] for sid in pending) >= min(rows[sid]["finished"] for sid in pending):
-        raise ValueError("the four named image requests did not overlap")
+        raise ValueError("expected four client requests in flight at the same time")
     check_cache(rows, entries)
     for sid in pending:
         close_session(sid)
