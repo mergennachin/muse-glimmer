@@ -1,5 +1,6 @@
 import json
 import os
+import platform
 import signal
 import socket
 import subprocess
@@ -473,7 +474,7 @@ def test_missing_agent_fails_before_server_start(monkeypatch, client, message):
 
 
 @pytest.mark.parametrize("system,sidecar,images", [
-    ("Darwin", False, False), ("Darwin", True, True), ("Linux", True, False),
+    ("Darwin", False, False), ("Darwin", True, True), ("Linux", False, False), ("Linux", True, True),
 ])
 @pytest.mark.parametrize("client", ["open-webui", "opencode", "pi", "omp"])
 def test_launch_image_capabilities(tmp_path, monkeypatch, system, sidecar, images, client, vision_pte):
@@ -485,7 +486,7 @@ def test_launch_image_capabilities(tmp_path, monkeypatch, system, sidecar, image
     (tmp_path / "pos_embed.bin").touch()
     if sidecar:
         model.with_name("pos_embed.bin").touch()
-    monkeypatch.setattr(launch.platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "system", lambda: system)
 
     monkeypatch.setenv("OMP_NO_WEBP", "0")
     monkeypatch.delenv("WEBUI_BANNERS", raising=False)
@@ -532,9 +533,9 @@ def test_webui_preserves_caller_banners_and_deduplicates_its_notice(tmp_path, mo
     stale_notice = {**first, "id": "glimmer-one-image"}
     raw = json.dumps([first, stale_notice, last, stale_notice])
     monkeypatch.setenv("WEBUI_BANNERS", raw)
-    monkeypatch.setattr(webui, "_advertise_images", lambda _: False)
+    monkeypatch.setattr(webui, "supports_images", lambda _: False)
     assert environment()["WEBUI_BANNERS"] == raw
-    monkeypatch.setattr(webui, "_advertise_images", lambda _: True)
+    monkeypatch.setattr(webui, "supports_images", lambda _: True)
     before, after, notice = json.loads(environment()["WEBUI_BANNERS"])
     assert [before, after] == [first, last]
     assert notice["id"] == "glimmer-one-image" and "one image per chat" in notice["content"]
@@ -544,7 +545,7 @@ def test_webui_preserves_caller_banners_and_deduplicates_its_notice(tmp_path, mo
 @pytest.mark.parametrize("raw", ["broken JSON", "{}", '["not a banner"]'])
 def test_invalid_webui_banner_list_is_not_silently_replaced(tmp_path, monkeypatch, raw):
     monkeypatch.setenv("WEBUI_BANNERS", raw)
-    monkeypatch.setattr(webui, "_advertise_images", lambda _: True)
+    monkeypatch.setattr(webui, "supports_images", lambda _: True)
     with pytest.raises(ValueError, match="WEBUI_BANNERS must be a JSON list"):
         webui._environment(tmp_path, "http://localhost:8000", "http://localhost:8080", tmp_path / "model.pte")
 

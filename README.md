@@ -76,7 +76,7 @@ print(g2.chat(messages)["choices"][0]["message"]["content"])
 
 Save as `foo.py` and run `muse-glimmer serve foo.py`. See `examples/generate.py` for options.
 
-On Apple silicon, the default model also accepts a JPEG or PNG: `g.generate("What’s in this photo?", image="photo.jpg")`.
+On Apple silicon the default model accepts a JPEG or PNG. On Linux, select a local vision-enabled CUDA solo export (`muse-glimmer serve --model /path/to/export --no-dflash`). With either server, use `g.generate("What’s in this photo?", image="photo.jpg")`.
 
 ## Coding agents
 
