@@ -311,11 +311,8 @@ def exercise(server, concurrency, requests, context):
     intervals = [value[1] for value in children.values()]
     require(max(r["started"] for r in intervals) < min(r["finished"] for r in intervals),
             "Child HTTP requests did not overlap")
-    result_order = list(delegated)
-    # Re-enable reversed results once call-ID association is fixed:
-    # https://github.com/pytorch/executorch/issues/25299
-    # result_order.reverse()
-    for job in result_order:
+    # Return results in reverse call order so the parent must match them by call ID.
+    for job in reversed(delegated):
         parent.append({"role": "tool", "tool_call_id": delegated[job], "content": children[job][0]})
     message, _ = server.chat("parent/results", parent_session, parent, tools=delegate)
     require(not message.get("tool_calls"), "parent/results: expected final text, got another tool call")
@@ -323,8 +320,7 @@ def exercise(server, concurrency, requests, context):
     require(actual == receipts,
             f"parent/results: tool results paired incorrectly; expected {receipts}, got {actual}")
     server.close(parent_session)
-    print("PASS parallel agents, escaped arguments, empty results, and warm tool turns", flush=True)
-    print("SKIP reversed tool results: https://github.com/pytorch/executorch/issues/25299", flush=True)
+    print("PASS parallel agents, reversed tool results, escaped arguments, empty results, and warm tool turns", flush=True)
 
     if not requests:
         return
