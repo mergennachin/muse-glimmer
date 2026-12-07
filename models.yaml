@@ -8,8 +8,15 @@
   backends:
     cuda:
       platform: linux-x86_64
-      default_variant: muse-glimmer-k-quant-17G-131056-text-dflash2-cuda
+      default_variant: muse-glimmer-k-quant-17G-131056-text-image-dflash2-cuda
       variants:
+        muse-glimmer-k-quant-17G-131056-text-image-dflash2-cuda:
+          repo_id: SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE
+          revision: e3435c6b16020247c7b49f40527392b3667851e8
+          directory: muse-glimmer-k-quant-17G-131056-text-image-dflash2-cuda
+          files: [muse-glimmer-k-quant-17G-131056-text-image-dflash2-cuda.pte, aoti_cuda_blob.ptd, pos_embed.bin]
+          dflash: true
+          context: 131056
         muse-glimmer-k-quant-17G-131056-text-dflash2-cuda:
           repo_id: SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE
           revision: 59b51f6dac8f13920ef8fef494210dc1da2339bc

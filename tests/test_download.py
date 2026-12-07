@@ -167,27 +167,33 @@ def test_image_dflash2_metal_pull_and_offline_serve(hub, monkeypatch, capsys, qu
     assert f"{variant}{recommended} [incomplete]" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("quant", ["17G", "dynamic"])
-@pytest.mark.parametrize("dflash", [True, False])
-def test_linux_1_0_pull_then_serve(hub, monkeypatch, capsys, quant, dflash):
+@pytest.mark.parametrize("quant,mode", [
+    ("17G", "131056-text-image-dflash2"),
+    ("17G", "131056-text-dflash2"), ("dynamic", "131056-text-dflash2"),
+    ("17G", "128K-text-solo"), ("dynamic", "128K-text-solo"),
+])
+def test_linux_1_0_pull_then_serve(hub, monkeypatch, capsys, quant, mode, vision_pte):
     monkeypatch.setattr(download.platform, "system", lambda: "Linux")
     monkeypatch.setattr(download.platform, "machine", lambda: "x86_64")
-    mode = "131056-text-dflash2" if dflash else "128K-text-solo"
+    image = mode == "131056-text-image-dflash2"
+    dflash = mode.endswith("-dflash2")
     folder = f"muse-glimmer-k-quant-{quant}-{mode}-cuda"
     filenames = [f"{folder}/{folder}.pte", f"{folder}/aoti_cuda_blob.ptd"]
+    if image:
+        filenames.append(f"{folder}/pos_embed.bin")
+        hub.payloads[filenames[0]] = vision_pte
     files(hub, *filenames)
     assert main(["pull", "--list", "1.0"]) == 0
     listing = capsys.readouterr().out
-    assert "muse-glimmer-k-quant-17G-131056-text-dflash2-cuda [recommended]" in listing
+    assert "muse-glimmer-k-quant-17G-131056-text-image-dflash2-cuda [recommended]" in listing
     assert listing.count("[recommended]") == 1 and "-metal" not in listing
-    args = ["pull", "1.0"]
-    if quant != "17G" or not dflash:
-        args.extend(["--variant", folder])
+    args = ["pull", "1.0"] if image else ["pull", "1.0", "--variant", folder]
     assert main(args) == 0
     assert [item.args[1] for item in hub.fetch.call_args_list] == filenames
     hub.api.model_info.assert_called_once_with(
         "SocialLocalMobile/Muse-Glimmer-30B-ExecuTorch-PTE",
-        revision="59b51f6dac8f13920ef8fef494210dc1da2339bc", files_metadata=True,
+        revision="e3435c6b16020247c7b49f40527392b3667851e8" if image else "59b51f6dac8f13920ef8fef494210dc1da2339bc",
+        files_metadata=True,
     )
     model = hub.snapshot / filenames[0]
     selected = download.PulledModel(path=model, dflash=dflash, context=131056 if dflash else None)
@@ -196,7 +202,8 @@ def test_linux_1_0_pull_then_serve(hub, monkeypatch, capsys, quant, dflash):
     hub.state.unlink()
     download.snapshot_download.side_effect = None
     download.snapshot_download.return_value = str(hub.snapshot)
-    hub.api.model_info.side_effect = AssertionError("offline pull must use the cached pair")
+    hub.api.model_info.side_effect = AssertionError("offline pull must use the cached export")
+    hub.fetch.side_effect = AssertionError("offline pull must not redownload model files")
     assert main(args) == 0
     assert download.default_model() == selected
     serve = Mock()
@@ -210,6 +217,13 @@ def test_linux_1_0_pull_then_serve(hub, monkeypatch, capsys, quant, dflash):
         assert options[options.index("--dflash-n-draft") + 1] == "7"
     assert options[options.index("--max-context") + 1] == ("131056" if dflash else "131072")
     assert options[options.index("--data-path") + 1] == str(model.with_name("aoti_cuda_blob.ptd"))
+    assert ("--pos-embed-path" in options) is image
+    if image:
+        position_table = model.with_name("pos_embed.bin")
+        assert options[options.index("--pos-embed-path") + 1] == str(position_table)
+        position_table.unlink()
+        assert main(["pull", "1.0", "--list"]) == 0
+        assert f"{folder} [recommended] [incomplete]" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
