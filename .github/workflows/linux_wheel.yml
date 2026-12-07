@@ -110,6 +110,9 @@ jobs:
         run: python packaging/smoke_wheel.py --model "$MUSE_GLIMMER_MODEL_PATH"
         env:
           MUSE_GLIMMER_MODEL_PATH: ${{ inputs.model-path }}
+      - name: Pull and serve the default CUDA image model with the installed wheel
+        if: matrix.python == '3.13'
+        run: python -I packaging/smoke_image_wheel.py --wheel dist/*.whl --cuda-default --output reports/cuda-default-image
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

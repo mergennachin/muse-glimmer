@@ -1,4 +1,4 @@
-"""Live image regression for Metal DFlash2 and CUDA solo. Use the installed wheel's `python -I`."""
+"""Live image smoke for the pulled CUDA default, local CUDA solo, or Metal DFlash2. Use the wheel's python -I."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from pathlib import Path
 from threading import Lock
 from zipfile import ZipFile
 
-from muse_glimmer import Glimmer, runtime
+from muse_glimmer import Glimmer, download, runtime
 
 VARIANTS = {f"muse-glimmer-k-quant-{q}-128K-text-image-dflash2-metal" for q in ("17G", "dynamic")}
 SYSTEM = "Reasoning strength: low. Follow the instructions in the question."
@@ -96,7 +96,10 @@ def png(rgb: tuple[int, int, int], level: int = 6) -> bytes:
     )
 
 
-def server_command(model: Path, entries: int, port: int) -> list[str]:
+def server_command(model: Path | None, entries: int | None, port: int) -> list[str]:
+    serve = [sys.executable, "-I", "-m", "muse_glimmer", "serve"]
+    if model is None:
+        return [*serve, "--port", str(port)]
     if sys.platform == "linux":
         if not (model.parent / "aoti_cuda_blob.ptd").is_file():
             raise ValueError("CUDA solo image export requires aoti_cuda_blob.ptd beside the PTE")
@@ -110,11 +113,7 @@ def server_command(model: Path, entries: int, port: int) -> list[str]:
     if not runtime.supports_images(model):
         raise ValueError("expected a vision-enabled PTE with its sibling pos_embed.bin")
     return [
-        sys.executable,
-        "-I",
-        "-m",
-        "muse_glimmer",
-        "serve",
+        *serve,
         "--model",
         str(model),
         *mode,
@@ -132,7 +131,7 @@ def server_command(model: Path, entries: int, port: int) -> list[str]:
 
 
 @contextmanager
-def dedicated_server(model: Path, entries: int, out: Path):
+def dedicated_server(model: Path | None, entries: int | None, out: Path):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -162,6 +161,15 @@ def dedicated_server(model: Path, entries: int, out: Path):
                     time.sleep(0.25)
                 else:
                     raise RuntimeError(f"server did not start (exit={proc.poll()}); see {log_path}")
+            if model is None:
+                worker = (runtime.native_dir() / "muse_glimmer_batching_worker").resolve()
+                pids = subprocess.check_output(["ps", "-s", str(proc.pid), "-o", "pid="], text=True).split()
+                workers = [Path("/proc") / pid for pid in pids if (Path("/proc") / pid / "exe").resolve() == worker]
+                if len(workers) != 1:
+                    raise RuntimeError(f"expected one installed worker in the test server session, got {workers}")
+                argv = (workers[0] / "cmdline").read_bytes().decode().rstrip("\0").split("\0")
+                (out / "worker.json").write_text(json.dumps(argv, indent=2))
+                check_default_worker(argv)
             yield port
             if proc.poll() is not None:
                 raise RuntimeError(f"server exited during trial; see {log_path}")
@@ -177,6 +185,33 @@ def dedicated_server(model: Path, entries: int, out: Path):
                 with suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
+
+
+def check_default_worker(argv: list[str]) -> None:
+    selected = download.default_model()
+    if selected is None or selected.path.stem != "muse-glimmer-k-quant-17G-131056-text-image-dflash2-cuda":
+        raise ValueError("pull 1.0 did not select the 17G CUDA image-text DFlash2 checkpoint")
+    expected = {
+        "--backend=cuda", "--dflash=true", "--dflash_n_draft=7", "--max_session_tokens=131056",
+        f"--pte={selected.path}", f"--data_path={selected.path.with_name('aoti_cuda_blob.ptd')}",
+        f"--pos_embed_path={selected.path.with_name('pos_embed.bin')}",
+    }
+    if missing := expected.difference(argv):
+        raise ValueError(f"unexpected CUDA default worker; missing {sorted(missing)}")
+
+
+def cuda_default_trial(out: Path) -> None:
+    # Isolate the selection without discarding the runner's Hugging Face download cache.
+    os.environ["XDG_DATA_HOME"] = str(out / "data")
+    with (out / "pull.log").open("wb") as log:
+        subprocess.run([sys.executable, "-I", "-m", "muse_glimmer", "pull", "1.0"],
+                       stdout=log, stderr=subprocess.STDOUT, check=True)
+    with dedicated_server(None, None, out) as port, (out / "answers.jsonl").open("w") as log:
+        client = Glimmer(base_url=f"http://127.0.0.1:{port}/v1", timeout=200)
+        for color, rgb in (("red", (240, 8, 9)), ("blue", (8, 11, 242))):
+            answer = client.generate(QUESTION, image=png(rgb), system=SYSTEM, temperature=0, max_tokens=128)
+            print(json.dumps({"expected": color, "answer": answer}), file=log, flush=True)
+            check_color(answer, color)
 
 
 def check_color(answer: str, expected: str) -> None:
@@ -290,9 +325,9 @@ def main():
     parser.add_argument(
         "--wheel", required=True, type=Path, help="exact wheel installed in this environment"
     )
-    parser.add_argument(
-        "--model", required=True, type=Path, help="local CUDA solo or Metal DFlash2 image PTE or export directory"
-    )
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--model", type=Path, help="local CUDA solo or Metal DFlash2 image export")
+    source.add_argument("--cuda-default", action="store_true", help="pull 1.0 and serve the CUDA default")
     parser.add_argument(
         "--output", required=True, type=Path, help="new directory for logs and results"
     )
@@ -302,11 +337,18 @@ def main():
         help="repeat workload on a second fresh worker with 0 entries",
     )
     args = parser.parse_args()
-    # Do not resolve the PTE symlink: it may be in an HF snapshot beside pos_embed.bin.
-    model = runtime.resolve_model(args.model.expanduser().absolute())
+    if args.cuda_default and (sys.platform != "linux" or args.also_cache_off):
+        parser.error("--cuda-default requires Linux and tests unmodified serving defaults")
     provenance = verify_install(args.wheel.resolve())
     output = args.output.absolute()
     output.mkdir(parents=True, exist_ok=False)
+    if args.cuda_default:
+        (output / "install.json").write_text(json.dumps(provenance, indent=2))
+        cuda_default_trial(output)
+        print(f"PASS: default CUDA image-text DFlash2, red and blue images; logs: {output}", flush=True)
+        return
+    # Do not resolve the PTE symlink: it may be in an HF snapshot beside pos_embed.bin.
+    model = runtime.resolve_model(args.model.expanduser().absolute())
     (output / "install.json").write_text(json.dumps({**provenance, "model": str(model)}, indent=2))
     for entries in [8, 0] if args.also_cache_off else [8]:
         out = output / f"cache-{entries}"
