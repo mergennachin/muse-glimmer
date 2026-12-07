@@ -106,6 +106,23 @@ def test_image_server_mode_and_required_companions(tmp_path, monkeypatch, vision
         smoke.server_command(model, 8, 1234)
 
 
+def test_cuda_default_uses_pulled_model_and_server_defaults(tmp_path, monkeypatch):
+    assert smoke.server_command(None, None, 1234) == [
+        smoke.sys.executable, "-I", "-m", "muse_glimmer", "serve", "--port", "1234",
+    ]
+    model = tmp_path / "muse-glimmer-k-quant-17G-131056-text-image-dflash2-cuda.pte"
+    monkeypatch.setattr(smoke.download, "default_model", lambda: SimpleNamespace(path=model))
+    flags = [
+        "--backend=cuda", "--dflash=true", "--dflash_n_draft=7", "--max_session_tokens=131056",
+        f"--pte={model}", f"--data_path={tmp_path / 'aoti_cuda_blob.ptd'}",
+        f"--pos_embed_path={tmp_path / 'pos_embed.bin'}",
+    ]
+    smoke.check_default_worker(flags)
+    for flag in ("--dflash=true", "--dflash_n_draft=7", f"--pte={model}"):
+        with pytest.raises(ValueError, match="missing"):
+            smoke.check_default_worker([f for f in flags if f != flag])
+
+
 def test_stale_color_cannot_pass():
     smoke.check_color(" Blue.\n", "blue")
     with pytest.raises(ValueError):
